@@ -1,0 +1,16 @@
+// files.bt: how long L spends in \l (load-start/done, by the file loaded, the q.q a session looks for at
+// start included) and reading files and columns (read-start/done, by path).  Loads nest (a script that
+// loads a script), so both pairs are kept per thread AND depth: the outer load's time includes the inner's.
+// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
+//   sed "s|L_BIN|/proc/PID/exe|g" files.bt > /tmp/io.bt && sudo bpftrace /tmp/io.bt -p PID
+usdt:L_BIN:l:load__start { $d = @ld[tid] + 1; @ld[tid] = $d; @l0[tid, $d] = nsecs; @lp[tid, $d] = str(arg0); }
+usdt:L_BIN:l:load__done
+/@ld[tid] > 0/
+{ $d = @ld[tid]; @load_us[@lp[tid, $d]] = sum((uint64)((int64)nsecs - (int64)@l0[tid, $d]) / 1000);
+  $x = delete(@l0, (tid, $d)); $x = delete(@lp, (tid, $d)); @ld[tid] = $d - 1; }
+usdt:L_BIN:l:read__start { $d = @rd[tid] + 1; @rd[tid] = $d; @r0[tid, $d] = nsecs; @rp[tid, $d] = str(arg0); }
+usdt:L_BIN:l:read__done
+/@rd[tid] > 0/
+{ $d = @rd[tid]; @reads[@rp[tid, $d]] = count(); @read_us[@rp[tid, $d]] = sum((uint64)((int64)nsecs - (int64)@r0[tid, $d]) / 1000);
+  $x = delete(@r0, (tid, $d)); $x = delete(@rp, (tid, $d)); @rd[tid] = $d - 1; }
+END { clear(@ld); clear(@l0); clear(@lp); clear(@rd); clear(@r0); clear(@rp); }

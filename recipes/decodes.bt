@@ -1,0 +1,57 @@
+// decodes.bt: IF L decompressed a column, WHERE (the evaluation and the q function), and WHAT (the column's
+// type, its codec layout and mode, the lanes decoded, and whether that was the WHOLE column).  decode-start
+// (view, first lane, lane count) and decode-done (view).  The view (arg0) holds the column's lane count at
+// +32 (int64), its type at +40 (int16), and layout, mode, width at +42, +43, +44 (bytes).  A decode whose
+// window is the whole column (first 0, count = the view's lanes) materialised it; a small window is what an
+// on-codes algorithm reads by design.  The pair also fires when the decoder declines a window, so a count
+// here is an upper bound.  A decode on a pool worker names the function that worker is running (a peach
+// chunk fires its own function-entry), else the main thread's function at that moment, and the main thread's
+// current evaluation (workers run no evaluation of their own).
+// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
+//   sed "s|L_BIN|/proc/PID/exe|g" decodes.bt > /tmp/d.bt && sudo bpftrace /tmp/d.bt -p PID
+usdt:L_BIN:l:eval__start
+{
+  $d = @ed[tid] + 1; @ed[tid] = $d; $p = arg2 & 0x3ffffffffffffff;
+  if (arg2 != 0 && (arg2 >> 58) == 0 && *(int16*)($p - 28) == 10) {
+    $n = *(int64*)($p - 24); if ($n > 60) { $n = 60; } @q[tid, $d] = str($p, $n + 1);
+  } else { @q[tid, $d] = "(not text)"; }
+  if (tid == pid) { @pq = @q[tid, $d]; }
+}
+usdt:L_BIN:l:eval__done
+/@ed[tid] > 0/
+{
+  $d = @ed[tid]; $x = delete(@q, (tid, $d)); $d = $d - 1; @ed[tid] = $d;
+  if (tid == pid) { @pq = $d > 0 ? @q[tid, $d] : "(no evaluation)"; }   // the main thread's evaluation again
+}
+usdt:L_BIN:l:function__entry
+{
+  $d = @fd[tid] + 1; @fd[tid] = $d;
+  $p = (int64)(*(uint64*)arg0 & 0x3ffffffffffffff); $n = *(int64*)($p - 24);
+  if ($n > 0 && $n < 4096) {
+    $t = (int64)(*(uint64*)($p + 8 * ($n - 1)) & 0x3ffffffffffffff); $k = *(int64*)($t - 24);
+    if ($k > 60) { $k = 60; } if ($k < 0) { $k = 0; } @fn[tid, $d] = str($t, $k + 1);
+  } else { @fn[tid, $d] = "?"; }
+  // the user function: this one, unless it is L's own (q.k, shown as k){...}): then its caller's
+  if (strncmp(@fn[tid, $d], "k)", 2) == 0) { @uf[tid, $d] = $d > 1 ? @uf[tid, $d - 1] : "top level"; }
+  else { @uf[tid, $d] = @fn[tid, $d]; }
+}
+usdt:L_BIN:l:function__return
+/@fd[tid] > 0/
+{
+  $d = @fd[tid]; $x = delete(@fn, (tid, $d)); $x = delete(@uf, (tid, $d)); $d = $d - 1; @fd[tid] = $d;
+  if (tid == pid) { @pu = $d > 0 ? @uf[tid, $d] : "top level"; }      // the main thread's function again
+}
+usdt:L_BIN:l:function__entry /tid == pid/ { @pu = @uf[tid, @fd[tid]]; }
+usdt:L_BIN:l:decode__start
+{
+  $main = tid == pid;
+  $q = $main ? (@ed[tid] > 0 ? @q[tid, @ed[tid]] : "(no evaluation)") : @pq;
+  $f = @fd[tid] > 0 ? @uf[tid, @fd[tid]] : ($main ? "top level" : @pu);
+  $n = *(int64*)(arg0 + 32); $ty = *(int16*)(arg0 + 40);
+  $ly = *(uint8*)(arg0 + 42); $md = *(uint8*)(arg0 + 43);
+  $whole = arg1 == 0 && arg2 == $n;
+  printf("DECODE %s  type %d  layout %d  mode %d  lanes [%d,%d) of %d%s  in %s  eval: %s\n",
+         $main ? "main" : "worker", $ty, $ly, $md, arg1, arg1 + arg2, $n, $whole ? "  WHOLE COLUMN" : "", $f, $q);
+  @decodes[$q, $f, $ty, $ly, $md, $whole] = count(); @lanes[$q, $f] = sum(arg2);
+}
+END { clear(@ed); clear(@q); clear(@fd); clear(@fn); clear(@uf); clear(@pq); clear(@pu); }

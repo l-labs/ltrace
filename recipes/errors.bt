@@ -1,0 +1,23 @@
+// errors.bt: every error L raises, trapped or not, counted by its text, your q function it rose in (L's own
+// q.k functions skipped to their caller; "top level" outside any of yours), and the innermost function.  error (es): the error's text.  A trapped error
+// (@[f;x;handler]) fires too, so this also finds errors a handler swallows.
+// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
+//   sed "s|L_BIN|/proc/PID/exe|g" errors.bt > /tmp/x.bt && sudo bpftrace /tmp/x.bt -p PID
+usdt:L_BIN:l:function__entry
+{
+  $d = @fd[tid] + 1; @fd[tid] = $d;
+  $p = (int64)(*(uint64*)arg0 & 0x3ffffffffffffff); $n = *(int64*)($p - 24);
+  if ($n > 0 && $n < 4096) {
+    $t = (int64)(*(uint64*)($p + 8 * ($n - 1)) & 0x3ffffffffffffff); $k = *(int64*)($t - 24);
+    if ($k > 60) { $k = 60; } if ($k < 0) { $k = 0; } @fn[tid, $d] = str($t, $k + 1);
+  } else { @fn[tid, $d] = "?"; }
+  // the user function: this one, unless it is L's own (q.k, shown as k){...}): then its caller's
+  if (strncmp(@fn[tid, $d], "k)", 2) == 0) { @uf[tid, $d] = $d > 1 ? @uf[tid, $d - 1] : "top level"; }
+  else { @uf[tid, $d] = @fn[tid, $d]; }
+}
+usdt:L_BIN:l:function__return
+/@fd[tid] > 0/
+{ $d = @fd[tid]; $x = delete(@fn, (tid, $d)); $x = delete(@uf, (tid, $d)); @fd[tid] = $d - 1; }
+usdt:L_BIN:l:error
+{ @errors[str(arg0), @fd[tid] > 0 ? @uf[tid, @fd[tid]] : "top level", @fd[tid] > 0 ? @fn[tid, @fd[tid]] : "top level"] = count(); }
+END { clear(@fd); clear(@fn); clear(@uf); }

@@ -1,0 +1,14 @@
+// mytimers.bt: your own phases.  .z.tick`name / .z.tock`name and .dbg.probe[`name;x] all fire mark (name,
+// x, kind: 0 .dbg.probe, 1 tick, 2 tock; x is 0 for tick and tock, and for a function).  This times every
+// tick..tock pair per thread, as a distribution by name, and counts the .dbg.probe marks.  It works on
+// peach workers too, where .z.profile keeps no table.
+// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
+//   sed "s|L_BIN|/proc/PID/exe|g" mytimers.bt > /tmp/m.bt && sudo bpftrace /tmp/m.bt -p PID
+usdt:L_BIN:l:mark /arg2 == 1/ { @t0[tid, str(arg0)] = nsecs; }
+usdt:L_BIN:l:mark /arg2 == 2/
+{
+  $n = str(arg0);
+  if (@t0[tid, $n]) { @phase_us[$n] = hist((uint64)((int64)nsecs - (int64)@t0[tid, $n]) / 1000); $x = delete(@t0, (tid, $n)); }
+}
+usdt:L_BIN:l:mark /arg2 == 0/ { @probes[str(arg0)] = count(); }
+END { clear(@t0); }

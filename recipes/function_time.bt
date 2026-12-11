@@ -1,0 +1,28 @@
+// function_time.bt: which q functions run, how often, and for how long: inclusive time (the call and
+// everything it called) and exclusive time (the call alone), by the function's text.  Functions shown as
+// k){...} are L's own, from q.k.  High rate: every call fires.  On a busy server time-box it from outside
+// (sudo timeout -s INT 10 bpftrace ...).  function-entry's arg0 is the address of the call's argument array; its
+// first element is the function, whose last element is its text.  An each/over/scan over a typed vector
+// fires one pair for the whole run (in peach, one per pool chunk) and its return carries no result (0).
+// Frames are kept per thread and popped on return; a call already running when the tracer attaches has no
+// entry, so its return is ignored (it would pop nothing).
+// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
+//   sed "s|L_BIN|/proc/PID/exe|g" function_time.bt > /tmp/f.bt && sudo bpftrace /tmp/f.bt -p PID
+usdt:L_BIN:l:function__entry
+{
+  $d = @fd[tid] + 1; @fd[tid] = $d; @t0[tid, $d] = nsecs; @ch[tid, $d] = 0;
+  $p = (int64)(*(uint64*)arg0 & 0x3ffffffffffffff); $n = *(int64*)($p - 24);
+  if ($n > 0 && $n < 4096) {
+    $t = (int64)(*(uint64*)($p + 8 * ($n - 1)) & 0x3ffffffffffffff); $k = *(int64*)($t - 24);
+    if ($k > 60) { $k = 60; } if ($k < 0) { $k = 0; } @fn[tid, $d] = str($t, $k + 1);
+  } else { @fn[tid, $d] = "?"; }
+}
+usdt:L_BIN:l:function__return
+/@fd[tid] > 0/
+{
+  $d = @fd[tid]; $in = (int64)nsecs - (int64)@t0[tid, $d]; $f = @fn[tid, $d];
+  @calls[$f] = count(); @incl_us[$f] = sum((uint64)$in / 1000); @excl_us[$f] = sum((uint64)($in - @ch[tid, $d]) / 1000);
+  if ($d > 1) { @ch[tid, $d - 1] = @ch[tid, $d - 1] + $in; }
+  $x = delete(@fn, (tid, $d)); $x = delete(@t0, (tid, $d)); $x = delete(@ch, (tid, $d)); @fd[tid] = $d - 1;
+}
+END { clear(@fd); clear(@fn); clear(@t0); clear(@ch); }

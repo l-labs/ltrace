@@ -1,0 +1,17 @@
+// pool.bt: is the worker pool busy, and how even is each wave?  Per chunk slot: tasks, lanes and busy time,
+// with the elapsed time from the first task to the last, so busy / elapsed is each slot's utilisation; and
+// each task's run time as a distribution.  task-start (slot, lo, hi) fires on the thread that runs the chunk
+// (a chunk the main thread steals keeps its slot's id), task-done (slot) when it ends.  A wave L runs
+// serially (one chunk, or a nested peach) fires nothing, so silence is not "idle".
+// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
+//   sed "s|L_BIN|/proc/PID/exe|g" pool.bt > /tmp/p.bt && sudo bpftrace /tmp/p.bt -p PID
+usdt:L_BIN:l:task__start
+{ @t0[tid] = nsecs; @lanes[arg0] = sum(arg2 - arg1); if (@first == 0) { @first = nsecs; } }
+usdt:L_BIN:l:task__done
+/@t0[tid]/
+{
+  $us = (uint64)((int64)nsecs - (int64)@t0[tid]) / 1000; @tasks[arg0] = count(); @busy_us[arg0] = sum($us); @task_us = hist($us);
+  @last = nsecs; $x = delete(@t0, tid);
+}
+END { printf("elapsed_us %d (first task start to last task done)\n", (uint64)((int64)@last - (int64)@first) / 1000);
+      clear(@t0); clear(@first); clear(@last); }

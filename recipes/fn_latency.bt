@@ -1,0 +1,27 @@
+// fn_latency.bt: how long each q function takes, as a distribution.  Per function, by its text (read as
+// function_time.bt reads it), a histogram of the call's inclusive latency in microseconds (the call and
+// everything it called), and its count, mean and total (stats) and its slowest call (max).  Read a
+// percentile off the histogram: add the bucket counts from the top until you pass the share you want of the
+// count; p50 is the bucket where the running count passes half, p99 where it passes 99%.  Functions shown
+// as k){...} are L's own, from q.k.  High rate: every call fires; on a busy server time-box it from outside
+// (sudo timeout -s INT 10 bpftrace ...).  Frames are kept per thread and depth and popped on return; a call
+// already running when the tracer attaches has no entry, so its return is ignored.
+// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
+//   sed "s|L_BIN|/proc/PID/exe|g" fn_latency.bt > /tmp/l.bt && sudo bpftrace /tmp/l.bt -p PID
+usdt:L_BIN:l:function__entry
+{
+  $d = @fd[tid] + 1; @fd[tid] = $d; @t0[tid, $d] = nsecs;
+  $p = (int64)(*(uint64*)arg0 & 0x3ffffffffffffff); $n = *(int64*)($p - 24);
+  if ($n > 0 && $n < 4096) {
+    $t = (int64)(*(uint64*)($p + 8 * ($n - 1)) & 0x3ffffffffffffff); $k = *(int64*)($t - 24);
+    if ($k > 60) { $k = 60; } if ($k < 0) { $k = 0; } @fn[tid, $d] = str($t, $k + 1);
+  } else { @fn[tid, $d] = "?"; }
+}
+usdt:L_BIN:l:function__return
+/@fd[tid] > 0/
+{
+  $d = @fd[tid]; $us = (uint64)((int64)nsecs - (int64)@t0[tid, $d]) / 1000; $f = @fn[tid, $d];
+  @lat_us[$f] = hist($us); @stats_us[$f] = stats($us); @max_us[$f] = max($us);
+  $x = delete(@fn, (tid, $d)); $x = delete(@t0, (tid, $d)); @fd[tid] = $d - 1;
+}
+END { clear(@fd); clear(@fn); clear(@t0); }

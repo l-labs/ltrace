@@ -1,0 +1,12 @@
+// locks.bt: lock contention.  lock-wait-start (lock id) fires only when the lock is already held, and
+// lock-wait-done when it is acquired: no output means no contention.  The ids: 1 the working directory,
+// 2 the file-map cache, 3 the file-path key table, 4 the path-prefix memo, 5 the mapped-column arena, 6 a
+// database's symbol files, 7 the enum tables, 8 the large-block memory cache, 9 the symbol table, 10 the
+// compression plan cache.
+// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
+//   sed "s|L_BIN|/proc/PID/exe|g" locks.bt > /tmp/k.bt && sudo bpftrace /tmp/k.bt -p PID
+usdt:L_BIN:l:lock__wait__start { @w0[tid] = nsecs; @wl[tid] = arg0; }
+usdt:L_BIN:l:lock__wait__done
+/@w0[tid]/
+{ @wait_us[@wl[tid]] = hist((uint64)((int64)nsecs - (int64)@w0[tid]) / 1000); @waits[@wl[tid]] = count(); $x = delete(@w0, tid); $x = delete(@wl, tid); }
+END { clear(@w0); clear(@wl); }

@@ -1,0 +1,5 @@
+// workload.bt: who asks L for what, and how often: evaluations per second by (client handle, kind).
+// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
+//   sed "s|L_BIN|/proc/PID/exe|g" workload.bt > /tmp/w.bt && sudo bpftrace /tmp/w.bt -p PID
+usdt:L_BIN:l:eval__start { @evals[arg0, arg1] = count(); }
+interval:s:1 { time("%H:%M:%S\n"); print(@evals); clear(@evals); }

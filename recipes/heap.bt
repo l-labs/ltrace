@@ -1,0 +1,35 @@
+// heap.bt: when and by how much L's heap grows, the running total, the thread, and the q function that grew
+// it: your function (L's own q.k functions, shown as k){...}, are skipped to their caller; "top level" for a
+// line outside any of yours), with the innermost function beside it.  heap-grow (bytes, total, kind):
+// kind 0 is a chunk L takes from the system for its small-block heap, kind 1 a large block mapped, or
+// regrown, on its own.  total is the heap's size as read at the event: two threads growing at once can
+// both report the later total.  The frame stack is per thread and paired on return, so a growth is never
+// charged to a function that has already returned.  A growth on a pool worker is charged to the function
+// that worker runs ("top level" when it runs none of yours).  Attach before the work starts: a call
+// already running when the tracer attaches is not on the stack.
+// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
+//   sed "s|L_BIN|/proc/PID/exe|g" heap.bt > /tmp/h.bt && sudo bpftrace /tmp/h.bt -p PID
+usdt:L_BIN:l:function__entry
+{
+  $d = @fd[tid] + 1; @fd[tid] = $d;
+  $p = (int64)(*(uint64*)arg0 & 0x3ffffffffffffff); $n = *(int64*)($p - 24);
+  if ($n > 0 && $n < 4096) {
+    $t = (int64)(*(uint64*)($p + 8 * ($n - 1)) & 0x3ffffffffffffff); $k = *(int64*)($t - 24);
+    if ($k > 60) { $k = 60; } if ($k < 0) { $k = 0; } @fn[tid, $d] = str($t, $k + 1);
+  } else { @fn[tid, $d] = "?"; }
+  // the user function: this one, unless it is L's own (q.k, shown as k){...}): then its caller's
+  if (strncmp(@fn[tid, $d], "k)", 2) == 0) { @uf[tid, $d] = $d > 1 ? @uf[tid, $d - 1] : "top level"; }
+  else { @uf[tid, $d] = @fn[tid, $d]; }
+}
+usdt:L_BIN:l:function__return
+/@fd[tid] > 0/
+{ $d = @fd[tid]; $x = delete(@fn, (tid, $d)); $x = delete(@uf, (tid, $d)); @fd[tid] = $d - 1; }
+usdt:L_BIN:l:heap__grow
+{
+  $u = @fd[tid] > 0 ? @uf[tid, @fd[tid]] : "top level";
+  $i = @fd[tid] > 0 ? @fn[tid, @fd[tid]] : "top level";
+  printf("%6d ms  %-6s  kind %d  +%10d B  total %12d B  in %s  (innermost %s)\n", elapsed / 1000000,
+         tid == pid ? "main" : "worker", arg2, arg0, arg1, $u, $i);
+  @grown_by_fn[$u] = sum(arg0);
+}
+END { clear(@fd); clear(@fn); clear(@uf); }

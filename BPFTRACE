@@ -1,0 +1,6 @@
+# The one tracer the probe rows use: bpftrace's official static release, pinned by sha256.
+# Older bpftrace (< 0.23.3) drops count()/sum() hits when threads on two CPUs create the same
+# new map key (BPF_NOEXIST insert, no retry): measured in ground/G6b3_loss.md, 1 of 9 runs exact.
+version v0.27.1
+url https://github.com/bpftrace/bpftrace/releases/download/v0.27.1/bpftrace-x86_64
+sha256 c8d570302725bd1a3ed2f23bfa8d83dd78bde95daa98856279343052db5799c9

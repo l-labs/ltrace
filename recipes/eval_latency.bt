@@ -1,0 +1,27 @@
+// eval_latency.bt: how long L takes to answer, as a distribution by kind, the count per client handle, and
+// the text of every evaluation over 50 ms (edit the 50000 below).  eval-start (handle, kind, the message K)
+// and eval-done (handle).  kind: 0 a sync message (.z.pg), 1 async (.z.ps), 2 a script line or a char
+// vector applied to text, 3 a console line, 4 http (.z.ph, .z.pp), 5 a timer tick (.z.ts).  The open and
+// close handlers (.z.po, .z.pc) are not evaluations: find them with function-entry.  Pairs nest
+// (a console line that runs \l fires a script-line pair inside its own), so they are paired by thread AND
+// depth.  An evaluation that exits the process fires no done.
+// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
+//   sed "s|L_BIN|/proc/PID/exe|g" eval_latency.bt > /tmp/e.bt && sudo bpftrace /tmp/e.bt -p PID
+usdt:L_BIN:l:eval__start
+{
+  $d = @ed[tid] + 1; @ed[tid] = $d; @kind[tid, $d] = arg1; @t0[tid, $d] = nsecs;
+  @evals_by_handle_kind[arg0, arg1] = count();
+  // the message as text when it is a char vector: K word top 6 bits 0 (a vector), type -28 is 10 (char)
+  $p = arg2 & 0x3ffffffffffffff;
+  if (arg2 != 0 && (arg2 >> 58) == 0 && *(int16*)($p - 28) == 10) {
+    $n = *(int64*)($p - 24); if ($n > 120) { $n = 120; } @text[tid, $d] = str($p, $n + 1);
+  } else { @text[tid, $d] = "(not text)"; }
+}
+usdt:L_BIN:l:eval__done
+/@ed[tid] > 0/
+{
+  $d = @ed[tid]; $us = (uint64)((int64)nsecs - (int64)@t0[tid, $d]) / 1000; @latency_us[@kind[tid, $d]] = hist($us);
+  if ($us > 50000) { printf("SLOW %6d us kind %d handle %d: %s\n", $us, @kind[tid, $d], arg0, @text[tid, $d]); }
+  $x = delete(@t0, (tid, $d)); $x = delete(@kind, (tid, $d)); $x = delete(@text, (tid, $d)); @ed[tid] = $d - 1;
+}
+END { clear(@ed); clear(@t0); clear(@kind); clear(@text); }
