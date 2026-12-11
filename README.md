@@ -8,13 +8,13 @@ guide (`docs/PROBES.md`, section 7).
 
 ## Install
 
-One static binary:
+One static binary (v0.2.0):
 
 ```sh
 curl -fsSLo ltrace https://lv1.sh/api/download/20261210/tools/ltrace-x86_64
-echo "c2692c73455b4df45a4dd1976c83202b99368dc1203828663a12e051211fc5b6  ltrace" | sha256sum -c
+echo "133b808459d2dfa749db84680bb588f71c69f2145badee3c7d868ed9086cc783  ltrace" | sha256sum -c
 chmod +x ltrace
-./ltrace setup --check        # what this host lacks; installs nothing, needs no root (a root run adds the `bpf` load check)
+./ltrace setup --check        # what this host lacks; installs nothing, needs no root (as a user, the tracer and `bpf` rows WARN)
 sudo ./ltrace setup           # the same checks, then installs bpftrace if that check failed
 ```
 
@@ -26,17 +26,18 @@ with the exact command to run under each `FAIL`:
 | `os+arch` | the binary runs on Linux x86-64 | use Linux x86-64 |
 | `config` | `CONFIG_UPROBE_EVENTS=y` and `CONFIG_BPF_SYSCALL=y` in `/boot/config-RELEASE` or `/proc/config.gz` (`WARN` if neither is readable) | use a kernel with both |
 | `root` | it runs as root | `sudo ./ltrace setup` |
-| `bpftrace` | the pinned cache, or a bpftrace 0.27.1 or newer on `PATH`; prints its version and path | `sudo ./ltrace setup` |
-| `bpf` | root only (`WARN` skipped otherwise): the tracer loads a three-line program using `sum()`, a per-CPU map read and a range loop, so lockdown, a missing `CAP_BPF`/`CAP_PERFMON` or seccomp fail here | run as root with `CAP_BPF` and `CAP_PERFMON`; check `/sys/kernel/security/lockdown` |
+| `bpftrace` | the pinned cache, or a bpftrace 0.27.1 or newer on `PATH`; prints its version and path (`WARN` without root when the pinned cache is present and safe: its version is checked as root) | `sudo ./ltrace setup` |
+| `bpf` | root only (`WARN` skipped otherwise): the tracer loads and runs, for 3 s, stopped by `SIGINT` like a recipe, a program using `sum()`, a per-CPU map read and a range loop, so lockdown, a missing capability or seccomp fail here; it attaches no uprobe, so attaching is first proven by a recipe | run as root with `CAP_BPF`, `CAP_PERFMON` and `CAP_SYS_ADMIN` (for `unshare`); check `/sys/kernel/security/lockdown` |
 | `tools` | `unshare`, `timeout`, `sha256sum`, and `curl` or `wget` are on `PATH` | install coreutils, util-linux and curl |
 | `cache` | `/var/cache/ltrace` is root-owned and not group/other writable (absent is a pass) | the `chown`/`chmod` command |
 | `L` | advisory: one running L with its probes (`WARN` when none, or several) | |
 
 The last line is `ready: N/8`, with `(K warn)` when an advisory row warned, or `not ready: K
 failing`; the exit status is 0 only when every required check passes. `setup --check` never
-installs. Plain `setup`, as root, installs only when the `bpftrace` row failed and
-`LTRACE_BPFTRACE` is unset: it downloads the tested bpftrace (v0.27.1, 195 MB), checks its SHA-256,
-and unpacks it into `/var/cache/ltrace` (596 MB after, about 800 MB while it runs). Run again, it
+installs. Plain `setup`, as root, installs only when the `bpftrace` row failed, the `tools` and
+`cache` rows passed and `LTRACE_BPFTRACE` is unset: it downloads the tested bpftrace (v0.27.1, 195 MB), checks its SHA-256,
+and unpacks it into `/var/cache/ltrace` (596 MB after, about 800 MB while it runs), replacing a pinned
+directory whose tracer fails, then runs every check again and reports that second pass. Run again, it
 installs nothing. Offline, copy
 [`bpftrace-x86_64`](https://github.com/bpftrace/bpftrace/releases/download/v0.27.1/bpftrace-x86_64)
 over and run `sudo ./ltrace setup ./bpftrace-x86_64`: the same checksum runs, and a file that fails
@@ -54,7 +55,7 @@ how to run it. Neither needs root. `./ltrace -V` prints the version and the pinn
 ```text
 $ ./ltrace help evals
 evals (recipes/eval_latency.bt)
-asks: Which queries are slow (>50ms), and eval p50/p95/p99 by kind?
+asks: Which queries are slow (>50ms)? Eval p50/p95/p99, time by kind?
 read: SLOW line: ms, hN/kind, text; 5s line: rate, p50/p95/p99, max.
 cost: Low-moderate: eval__start/done only (~0.6us each); prod-safe.
 run:  sudo ./ltrace evals 10  (no 10: Ctrl-C stops; PID first if several L)
@@ -72,16 +73,17 @@ sudo ./ltrace evals           # slow queries as they happen; Ctrl-C prints the s
 Every recipe is silent while L is idle and prints only what happened: a named line the moment
 something worth seeing occurs (`SLOW`, `GROW`, `WHOLE`, `ERR`, `LOAD`, `READ`, `LONG WAIT`), a
 one-line summary every 5 s (2 s for `top`) while there is activity, and a table when it stops.
-Give a number of seconds to stop and print on its own (`sudo ./ltrace evals 10`); without one,
+Give a number of seconds to stop and print on its own (`sudo ./ltrace evals 10`); the count starts
+at launch, so about the first second goes to attaching. Without one,
 Ctrl-C stops and prints. L never notices either way.
 
 ## Recipes
 
 | recipe | answers | probes | cost | tune (in `recipes/`) |
 |---|---|---|---|---|
-| `top` | what L is doing right now: 2 s eval rate and p50/p95/p99, slowest text, top q functions, heap growth, errors, decodes, pool busy % | `eval__*`, `function__*`, `heap__grow`, `error`, `decode__*`, `task__*` | high (time-box when busy) | `interval:s:2` in `top.bt` |
-| `evals` | which queries are slow (> 50 ms) and what eval latency (p50/p95/p99/max) looks like every 5 s and by kind | `eval__start`, `eval__done` | low to moderate | `50000` (us), `interval:s:5` in `eval_latency.bt` |
-| `clients` | who is loading L right now: evals/s, busy ms, share %, max ms, and a sample query by handle (`hN`) and kind (`workload` works too) | `eval__start`, `eval__done` | low to moderate | `interval:s:5` in `workload.bt` |
+| `top` | what L is doing right now: 2 s eval rate and p50/p95/p99, slowest text, top q functions, heap growth, errors, decodes, pool busy %; at the end, an `Unfinished at stop (still running, or L exited inside it)` line when the latest top-level eval has no done after 50 ms | `eval__*`, `function__*`, `heap__grow`, `error`, `decode__*`, `task__*` | high (time-box when busy) | `interval:s:2` in `top.bt` |
+| `evals` | which queries are slow (> 50 ms) and what eval latency (p50/p95/p99/max) looks like every 5 s; at the end, time by kind (self time, so shares sum to 100%) and an `Unfinished at stop (still running, or L exited inside it)` line when the latest top-level eval has no done after 50 ms | `eval__start`, `eval__done` | low to moderate | `50000` (us), `interval:s:5` in `eval_latency.bt` |
+| `clients` | who is loading L right now: evals/s, busy ms, share %, max ms, and a sample query by handle (`hN`) and kind; each eval's self time goes to the source that started its top-level eval, so a client's `\l` stays on its row and shows as each script line finishes (one long line shows when it ends; `top` and `evals` list it as unfinished if you stop first) (`workload` works too) | `eval__start`, `eval__done` | low to moderate | `interval:s:5` in `workload.bt` |
 | `calls` | which q functions eat the time (self/incl ms, calls, avg, max) and which spike; L's own `k){...}` listed apart from yours | `function__entry`, `function__return` | high (time-box, e.g. `10`) | `interval:s:5` in `function_time.bt` |
 | `heap` | whether L's heap is growing, MB/s, small chunks vs large blocks, and which function or eval caused it | `heap__grow`, `eval__*`, `function__*` | moderate to high (drop `function__*` for low cost) | `heap.bt` |
 | `decodes` | which compressed columns L realised, by type/codec (`sym/dict`, `long/frame`), flagging whole columns (>= 1000 lanes) with time and caller | `decode__*`, `eval__*`, `function__*` | moderate to high | `1000` (lanes), `interval:s:5` in `decodes.bt` |
@@ -97,7 +99,7 @@ edit it, and run the copy as your own script.
 ### What a recipe costs
 
 A probe costs nothing measurable while nobody traces (one `nop`; at most 0.01% more instructions
-over eight workloads). Attached, each event traps for about 0.6 µs plus the recipe's own work, so
+over eight workloads). Attached, each event traps for about 0.6 us plus the recipe's own work, so
 the cost is the event rate of the probes a recipe uses:
 
 | tier | recipes | why | advice |
@@ -146,7 +148,9 @@ Attached 1 probe
 Reading a `K` argument: its top 6 bits are a tag and the low 58 bits a payload
 (`arg & 0x3ffffffffffffff`). With tag 0 the payload `p` points at a vector's elements; its type is
 the `int16` at `p - 28` and its count the `int64` at `p - 24`. A char vector (type 10) has no
-terminating NUL: read it with `str(p, count + 1)`. L's probe guide (`docs/PROBES.md` in L's
+terminating NUL: read it with `str(p, count + 1)`. A symbol atom has tag 11 and its low 58 bits point at
+its NUL-terminated name (`str(p)`): a message `` (`upd;`t;x) `` is a list whose first element names the
+function, and the recipes print `upd` for it. L's probe guide (`docs/PROBES.md` in L's
 documentation) covers every probe with a worked example; its `mytimers.bt` times your own
 `.z.tick`/`.z.tock` phases (`sudo ./ltrace mytimers.bt`).
 
@@ -173,7 +177,8 @@ miss it). Put the PID first:
 ## Requirements
 
 - Linux on x86-64 with uprobes and BPF (`CONFIG_UPROBE_EVENTS`, `CONFIG_BPF_SYSCALL`); the `bpf`
-  check proves the kernel loads the recipes' programs. Tested on Ubuntu 24.04, kernel 6.8. Linux
+  check proves the tracer loads and runs a program (the first recipe proves the uprobe attach).
+  Tested on Ubuntu 24.04, kernel 6.8. Linux
   arm64 builds of L carry no probes.
 - root, to read a packed L's `/proc/PID/exe` and to attach.
 - bpftrace 0.27.1 or newer (the version the recipes were tested on): `sudo ./ltrace setup`
@@ -196,8 +201,9 @@ miss it). Put the PID first:
   sudo: `sudo LTRACE_BPFTRACE=/opt/bpftrace ./ltrace evals` (sudo drops your environment).
 - **`needs root: sudo ./ltrace list`**: run it with `sudo`. `help`, `-V` and `setup --check` need
   no root.
-- **`FAIL bpf`**: the tracer could not load a small program. Causes: kernel lockdown, a container
-  without `CAP_BPF` and `CAP_PERFMON`, a seccomp profile, or a kernel too old for per-CPU map reads.
+- **`FAIL bpf`**: the tracer could not load and run a small program. Causes: kernel lockdown, a
+  container without `CAP_BPF`, `CAP_PERFMON` and `CAP_SYS_ADMIN` (the tracer runs under `unshare`),
+  a seccomp profile, or a kernel too old for per-CPU map reads.
 - **No FUSE**: not needed. `setup` unpacks the bpftrace AppImage once and `ltrace` runs the
   unpacked copy in a private mount namespace. Do not run the AppImage's `AppRun` by hand as root
   without `unshare --mount --propagation private`: it leaves a tmpfs mount behind each run.
@@ -209,8 +215,9 @@ miss it). Put the PID first:
   bpftrace. Fetch it again.
 - **`unsafe cache`**: `/var/cache/ltrace`, its pinned directory and the `AppRun` launcher must be owned by root and not
   group- or world-writable; `setup` prints the `chown`/`chmod` that fixes it.
-- **Containers**: `--pid=host` and `CAP_BPF` with `CAP_PERFMON` (or `CAP_SYS_ADMIN`). If `unshare`
-  is refused, allow mount namespaces (the tracer always runs under `unshare --mount`).
+- **Containers**: `--pid=host`, and `CAP_BPF`, `CAP_PERFMON` and `CAP_SYS_ADMIN` (the last for
+  `unshare`). If `unshare` is refused, allow mount namespaces (the tracer always runs under
+  `unshare --mount`).
 - **BusyBox `timeout`** has no `--preserve-status`: leave out the seconds and press Ctrl-C.
 
 ## Build from source

@@ -1,16 +1,18 @@
 // ASKS: Which internal locks do threads wait on, how often, how long?
 // READ: Silence is healthy; LONG WAIT over 10ms; 5s line; Ctrl-C table.
 // COST: Zero until a lock is contended; safe to leave running 24/7.
-// locks.bt — Is internal lock contention slowing -s N down?
+// locks.bt - Is internal lock contention slowing -s N down?
 //
 // Answers: Which internal L locks (symbol table, file-map cache, large-block
 //   cache, etc.) are threads waiting on, how often, and for how long?
 // Output:  Completely silent when no locks are contended (silence is good!).
-//   Prints an immediate LONG WAIT alert if any single wait exceeds 10 ms, plus
+//   Prints an immediate LONG WAIT alert if any single wait exceeds 10 ms (the
+//   first 20 per 5 s, then a count), plus
 //   a 1-line summary every 5s while contention is occurring. On Ctrl-C, prints
 //   wait latency percentiles, all contended locks sorted by total wait time
-//   with human-readable lock names, and warns if any thread is still blocked.
-// Cost:    ZERO when uncontended — lock__wait__* fires ONLY when trylock fails.
+//   with human-readable lock names, and notes how many waits were in flight at
+//   stop (normal under contention; they are not counted in the table).
+// Cost:    ZERO when uncontended - lock__wait__* fires ONLY when trylock fails.
 //   Safe to leave running 24/7 in production.
 // Tune:    Edit `10000` (10 ms long-wait alert in us) or `interval:s:5` below.
 // Run:     sudo ./ltrace [PID] locks [SECONDS]
@@ -92,8 +94,11 @@ usdt:L_BIN:l:lock__wait__done
   // Long single-wait alert threshold: 10000 us (10 ms)
   if ($us > 10000) {
     $nm = has_key(@lname, $lk) ? @lname[$lk] : "unknown";
-    printf("%s  LONG WAIT  %6d.%dms  %s (tid %d)\n",
-           strftime("%H:%M:%S", nsecs), $us / 1000, ($us % 1000) / 100, $nm, tid);
+    @lw_n = @lw_n + 1;   // at most 20 LONG WAIT lines per 5 s; the rest are counted
+    if (@lw_n <= 20) {
+      printf("%s  LONG WAIT  %6d.%dms  %s (tid %d)\n",
+             strftime("%H:%M:%S", nsecs), $us / 1000, ($us % 1000) / 100, $nm, tid);
+    }
   }
 
   $x = delete(@w0[tid]);
@@ -102,6 +107,11 @@ usdt:L_BIN:l:lock__wait__done
 
 interval:s:5
 {
+  if (@lw_n > 20) {
+    printf("%s  (+%d more LONG WAIT lines in these 5s; see the summary)\n",
+           strftime("%H:%M:%S", nsecs), @lw_n - 20);
+  }
+  @lw_n = 0;
   $dn = (uint64)0;
   for ($i : 0..22) {
     $c = (int64)@lbkt[$i];
@@ -139,10 +149,10 @@ interval:s:5
     $r10 = ($dn * 10) / 5;
     $mx = @iv_max_us;
     $hnm = has_key(@lname, $hot_lk) ? @lname[$hot_lk] : "?";
-    printf("%s  locks %d waits (%d.%d/s)  wait %d.%dms  p50 %s  p99 %s  max %d.%dms  hottest: %s (%d.%dms)\n",
+    printf("%s  locks %d waits (%d.%d/s)  wait %d.%dms  p50 %s  p99 %s  max %d.%03dms  hottest: %s (%d.%dms)\n",
            strftime("%H:%M:%S", nsecs), $dn, $r10 / 10, $r10 % 10,
            $d_us / 1000, ($d_us % 1000) / 100,
-           @bl[$b50], @bl[$b99], $mx / 1000, ($mx % 1000) / 100,
+           @bl[$b50], @bl[$b99], $mx / 1000, $mx % 1000,
            $hnm, $hot_us / 1000, ($hot_us % 1000) / 100);
     @iv_max_us = (uint64)0;
   }
@@ -161,11 +171,9 @@ END
     printf("\n== Internal lock contention (%d.%ds) ===================================\n",
            $el_ms / 1000, ($el_ms % 1000) / 100);
     if ($stuck > 0) {
-      printf("note: %d wait(s) were in flight at detach (not counted above)\n", $stuck);
+      printf("note: %d wait(s) in flight at stop (not in the totals)\n", $stuck);
     }
-    if ($tn == 0) {
-      printf("No lock contention observed (silence is the healthy state).\n");
-    } else {
+    if ($tn > 0) {
       $sn = (uint64)0;
       for ($i : 0..22) { $sn += (uint64)@lbkt[$i]; }
       $t50 = ($sn + 1) / 2;
@@ -183,9 +191,9 @@ END
       $r10 = ($tn * 10000) / $el_ms;
       printf("Total: %d waits (%d.%d/s)  total wait %d.%dms (summed across threads)\n",
              $tn, $r10 / 10, $r10 % 10, $tu / 1000, ($tu % 1000) / 100);
-      printf("Wait latency: p50 %s  p95 %s  p99 %s  max %d.%dms\n\n",
+      printf("Wait latency: p50 %s  p95 %s  p99 %s  max %d.%03dms\n\n",
              @bl[$b50], @bl[$b95], @bl[$b99],
-             @ses_max_us / 1000, (@ses_max_us % 1000) / 100);
+             @ses_max_us / 1000, @ses_max_us % 1000);
       printf("  LOCK                  WAITS  TOTAL MS  SHARE    AVG US    MAX MS\n");
 
       for ($rank : 0..10) {
@@ -207,10 +215,10 @@ END
           $nm = has_key(@lname, $lk) ? @lname[$lk] : "unknown";
           // Seeded locks that never waited (0 waits) are not printed.
           if ($lc > 0) {
-            printf("  %-20s %6d  %7d.%d  %3d.%d%%  %8d  %6d.%d\n",
+            printf("  %-20s %6d  %7d.%d  %3d.%d%%  %8d  %4d.%03d\n",
                    $nm, $lc, $best / 1000, ($best % 1000) / 100,
                    $pct10 / 10, $pct10 % 10, $avg,
-                   $lm / 1000, ($lm % 1000) / 100);
+                   $lm / 1000, $lm % 1000);
           }
           $x = delete(@lk_us, $lk);
         }
@@ -221,5 +229,5 @@ END
   clear(@lname); clear(@bl); clear(@w0); clear(@wl);
   clear(@lbkt); clear(@plbkt); clear(@ib);
   clear(@tot_n); clear(@tot_us); clear(@lk_n); clear(@lk_us); clear(@lk_max);
-  clear(@p_lk_us); clear(@iv_max_us); clear(@ses_max_us); clear(@top_lk);
+  clear(@p_lk_us); clear(@iv_max_us); clear(@ses_max_us); clear(@top_lk); clear(@lw_n);
 }

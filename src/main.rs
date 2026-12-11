@@ -60,9 +60,10 @@ fn help_all(w: &mut impl std::io::Write) { let _ = write!(w, concat!(           
   "bpftrace {}\n  ./ltrace help [RECIPE]             usage, or how to read ",   // pinned version, help
   "one recipe\n  ./ltrace -V | --version            version and pinned ",       // version form
   "bpftrace\nPID: auto-picked if one L runs; else pass it (print .z.i in ",     // how to find the PID
-  "L, or ps -ef).\nSEC stops and prints; else Ctrl-C does. In FILE.bt ",        // SEC, own scripts
-  "write L_BIN where the\nprogram path goes. Type ./ltrace: sudo may find a ",  // L_BIN, distro ltrace
-  "distro ltrace first.\nrecipes:\n"), pin("version"));                         // then the REC rows
+  "L, or ps -ef).\nSEC stops and prints (it counts the ~1 s attach); else ",    // SEC from launch, own
+  "Ctrl-C does. In\nFILE.bt write L_BIN where the program path goes. Type ",    // scripts: L_BIN, then the
+  "./ltrace: sudo may\nfind a distro ltrace first.\nrecipes:\n"),               // distro ltrace; then the
+  pin("version"));                                                              // REC rows
  for r in REC { let _ = writeln!(w, "  {:<10}{}", r.0, r.2); }                  // generated, never copied
  let _ = write!(w, concat!("examples:\n  sudo ./ltrace top 30            ",     // worked examples:
   "live overview for 30 seconds\n  sudo ./ltrace evals 15          slow ",      // dashboard, slow
@@ -164,40 +165,39 @@ fn find_bt() -> Res<(PathBuf, V3)> {                                            
 const CHECKS: &[Chk] = &[("os+arch",                                            // setup checks, all always run
  "use Linux x86-64 (macOS: DTrace, docs/PROBES.md)", || { let s =               // 1. the one supported target,
   format!("{OS} {ARCH}"); if s == "linux x86_64" { Ok(s) } else { Err(s) } }),  // fixed at compile time
- ("config", "use a kernel with CONFIG_UPROBE_EVENTS, CONFIG_BPF_SYSCALL",       // 4. kernel options
+ ("config", "use a kernel with CONFIG_UPROBE_EVENTS, CONFIG_BPF_SYSCALL",       // 2. kernel options
   || rd("/proc/sys/kernel/osrelease").and_then(|r| rd(&format!(                 // /boot/config-RELEASE,
   "/boot/config-{}", r.trim()))).or_else(|| [("zcat", &[][..]), ("gzip",        // else /proc/config.gz
   &["-dc"][..])].into_iter().find_map(|(b, a)| out(Command::new(b).args(a)      // via zcat or gzip -dc
   .arg("/proc/config.gz")).filter(|s| !s.is_empty()))).map_or_else(|| Ok(       // rc 0 and non-empty
   "WARN cannot verify (no kernel config found)".into()), |t| chk_cfg(&t))),     // unreadable: warn only
- ("root", "sudo ./ltrace setup", || is_root().then(|| "euid 0".into())          // 5. needed to attach
+ ("root", "sudo ./ltrace setup", || is_root().then(|| "euid 0".into())          // 3. needed to attach
   .ok_or_else(|| "not root".into())),                                           // and to read /proc/PID/exe
- ("bpftrace", "sudo ./ltrace setup", || if !is_root() && Path::new(CACHE)       // 6. pinned or PATH tracer; a
+ ("bpftrace", "sudo ./ltrace setup", || if !is_root() && Path::new(CACHE)       // 4. pinned or PATH tracer; a
   .join(pin("sha256")).join(AP).exists() && chk_c(true).is_ok() { Ok(           // plain user cannot run AppRun,
   "WARN pinned cache present (version check needs root)".into()) } else {       // so a safe cache is a WARN
   find_bt().map(|(p, v)| format!("v{}.{}.{} ({})", v.0, v.1, v.2, if p          // version + "pinned" or its path;
   .starts_with(CACHE) { "pinned".into() } else { p.display().to_string() }      // cut the path / the fix hint
   )).map_err(|e| e[..e.find(" of ").or_else(|| e.find(": run"))                 // from the error text
   .unwrap_or(e.len())].into()) }),                                              // (plain error out)
- ("bpf", "root, CAP_BPF+CAP_PERFMON, no lockdown (/sys/kernel/security)", || {  // 7. the tracer loads a program:
+ ("bpf", "root, CAP_BPF+CAP_PERFMON+CAP_SYS_ADMIN (unshare), no lockdown", || { // 5. the tracer loads a program:
   if !is_root() { return Ok("WARN skipped (needs root)".into()); }              // loading needs root
-  let (p, _) = find_bt().map_err(|_| "no usable bpftrace")?; let mut c =        // a 3-line probe: sum, per-CPU
-  tc(&p, Some(5)); c.args(["-e", concat!("BEGIN { @a[1] = sum(2); for ($i",     // read (for over a sum map),
-  " : 0..2) { @t = sum($i); } for ($kv : @a) { @s = 1; } print(@t); ",          // range loop; prints "@t: 1"
-  "exit(); }")]);                                                               // then exits at once
-  out(&mut c).filter(|s| s.contains("@t: 1")).map(|_| "loads a 3-feature probe" // rc 0 and the marker
-  .into())                                                                      // pass text
-  .ok_or_else(|| "bpftrace cannot load a program".into()) }),                   // lockdown, no CAP_BPF, seccomp
- ("tools", "install coreutils, util-linux and curl (or wget)", || {             // 7. helpers setup/run use
+  let (p, _) = find_bt().map_err(|_| "no usable bpftrace")?; let mut c =        // run 3 s, then SIGINT (no
+  tc(&p, Some(3)); c.args(["-e", concat!("BEGIN { @a[1] = sum(2); for ($i",     // exit()): sum(), a range
+  " : 0..2) { @t = sum($i); } printf(\"ok %d\\n\", (int64)@a[1] + ",            // loop, a per-CPU read in
+  "(int64)@t); clear(@a); clear(@t); }")]); out(&mut c).filter(|s|              // kernel; prints "ok 3"
+  s.contains("ok 3")).map(|_| "loads+runs sum, per-CPU read, loop (not attach)" // rc 0 and the marker; attach
+  .into()).ok_or_else(|| "bpftrace cannot load a program".into()) }),           // is first proven by a recipe
+ ("tools", "install coreutils, util-linux and curl (or wget)", || {             // 6. helpers setup/run use
   let dl = ["curl", "wget"].into_iter().find(|t| on_path(t).is_some());         // either downloader
   let ms: Vec<_> = ["unshare", "timeout", "sha256sum"].into_iter().filter(|t|   // util-linux, coreutils
    on_path(t).is_none()).chain(dl.is_none().then_some("curl")).collect();       // names not on PATH
   ms.is_empty().then(|| format!("unshare, timeout, sha256sum, {}",              // all found,
    dl.unwrap_or_default())).ok_or_else(|| ms.join(", ") + " missing") }),       // or list missing
- ("cache", concat!("sudo chown -R root:root /var/cache/ltrace && sudo ",        // 8. root-owned cache
+ ("cache", concat!("sudo chown -R root:root /var/cache/ltrace && sudo ",        // 7. root-owned cache
   "chmod -R go-w /var/cache/ltrace"), || chk_c(true).map(|m| match m {          // exact repair command
   0 => "no cache yet".into(), m => format!("{CACHE} mode {:o}", m & 0o777) })), // absent is fine
- ("L", "", || match pick_l(None) { Ok((p, ps)) => Ok(format!(                   // 9. advisory: a target L
+ ("L", "", || match pick_l(None) { Ok((p, ps)) => Ok(format!(                   // 8. advisory: a target L
   "pid {p} ({} public probes)", ps.iter().filter(|s| is_pub(s)).count())),      // 17 on a current L
   Err(e) if e.starts_with("several") => Err("several; pass a PID".into()),      // ambiguous target
   Err(_) if !is_root() => Err("none visible without root".into()),              // others' exe needs root
@@ -218,7 +218,7 @@ fn install_bt(file: Option<&str>) -> Res { let (sha, c) = (pin("sha256"),       
   chm(&img, 0o755)?; out(Command::new(&img).arg("--appimage-extract")           // mark executable, extract
    .current_dir(&stg)).ok_or("extract failed; nothing installed")?;             // squashfs, output captured
   let _ = fs::remove_file(&img); gate(&stg.join(AP))?;                          // drop 195 MB img + gate
- if gate(&dst.join(AP)).is_err() { let _ = fs::remove_dir_all(&dst); }          // drop a broken tree first
+  if gate(&dst.join(AP)).is_err() { let _ = fs::remove_dir_all(&dst); }         // drop a broken tree first
   if let Err(e) = fs::rename(&stg, &dst) && gate(&dst.join(AP)).is_err()        // publish atomically or race
    { return Err(format!("install {}: {e}", dst.display())); }                   // lost and nothing there
   println!("ltrace: bpftrace {} ready at {}", pin("version"), dst.display());   // setup success banner
@@ -232,9 +232,11 @@ fn setup(co: bool, file: Option<&str>) -> Res<ExitCode> { let mut rs = vec![];  
   println!("{st} {nm}: {dt}"); if st == "FAIL" { println!("  fix: {fx}"); }     // exact command under a FAIL
   rs.push((nm, st)); } let n = |s| rs.iter().filter(|r| r.1 == s).count();      // tally one status
  let ok = !co && std::env::var_os("LTRACE_BPFTRACE").is_none() && [("root",     // install iff not --check, not
-  "PASS"), ("os+arch", "PASS"), ("cache", "PASS"), ("bpftrace", "FAIL")]        // forced, root, linux, a safe
-  .iter().all(|r| rs.contains(r)); if ok { install_bt(file)?; }                 // cache and a failed tracer
- let (wn, bad) = (n("WARN"), n("FAIL") - usize::from(ok)); if bad > 0 {         // a done install fixed a FAIL
+  "PASS"), ("os+arch", "PASS"), ("tools", "PASS"), ("cache", "PASS"),           // forced, root, linux, helpers
+  ("bpftrace", "FAIL")].iter().all(|r| rs.contains(r)); if ok {                 // present, a safe cache and a
+  install_bt(file)?; println!("ltrace: checking again");                        // failed tracer: install, then
+  return setup(true, None); }                                                   // every row again
+ let (wn, bad) = (n("WARN"), n("FAIL")); if bad > 0 {                           // the rows are the verdict
   println!("not ready: {bad} failing"); } else { println!("ready: {}/{}{}",     // rc 1, no extra error; or
   CHECKS.len() - wn, CHECKS.len(), if wn > 0 { format!(" ({wn} warn)") }        // all required passed, with
   else { String::new() }); } Ok(ExitCode::from(u8::from(bad > 0))) }            // advisory count; rc 0 iff ok

@@ -1,17 +1,17 @@
 // ASKS: Which errors does L raise, trapped ones too, and how often?
 // READ: ERR line on first (error, fn); 5s rate; Ctrl-C: top errors.
 // COST: Moderate-high: function__* names the raising fn; time-box.
-// errors.bt — Are there errors I am not seeing (trapped errors or storms)?
+// errors.bt - Are there errors I am not seeing (trapped errors or storms)?
 //
-// Answers: Every error L raises — including errors caught and swallowed by
-//   @[f;x;handler] — which user function and evaluation raised each one, and
+// Answers: Every error L raises - including errors caught and swallowed by
+//   @[f;x;handler] - which user function and evaluation raised each one, and
 //   whether an error storm is happening silently.
 // Output:  Silent when no errors occur. Prints a live ERR line the FIRST time
 //   each unique (error, function) pair fires (so storms never flood your screen),
 //   plus a 1-line rate summary every 5s while errors continue. On Ctrl-C, prints
 //   Top 15 errors by count with rate/s, user function, and sample eval text.
 //   Note: startup `'q.q: No such file or directory` is L's optional init check.
-// Cost:    MODERATE-HIGH — error itself is cheap, but function__* is attached
+// Cost:    MODERATE-HIGH - error itself is cheap, but function__* is attached
 //   to name your raising lambda. Time-box on function-heavy servers, or copy
 //   and remove function__* to attribute by eval text only at near-zero cost.
 // Run:     sudo ./ltrace [PID] errors [SECONDS]
@@ -55,6 +55,8 @@ usdt:L_BIN:l:eval__start
         if ($n > 64) { $n = 64; }
         if ($n < 0) { $n = 0; }
         @et[tid, $d] = str($ep, $n + 1);
+      } else if (($e0 >> 58) == 11) {
+        @et[tid, $d] = str($ep);   // (`upd;`t;x): the function's name
       } else {
         @et[tid, $d] = "(ipc list)";
       }

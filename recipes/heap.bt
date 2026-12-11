@@ -1,7 +1,7 @@
 // ASKS: Is memory growing, how fast, and which fn or eval grows it?
 // READ: GROW line per growth: +MB, small/large, heap total, fn [eval].
 // COST: Moderate-high: function__* names the fn; time-box on busy L.
-// heap.bt — Is memory growing, how fast, and who is growing it?
+// heap.bt - Is memory growing, how fast, and who is growing it?
 //
 // Answers: When L takes more memory from the OS, is it small-block chunks or
 //   large blocks (>2 MB), how big is the heap now, and which user function or
@@ -14,7 +14,7 @@
 //   The function named is the one whose allocation reached the OS: with a
 //   retained list grown elsewhere, a neighbour that finds the block cache empty
 //   is named instead.
-// Cost:    MODERATE-HIGH — heap__grow itself is rare, but function__* is attached
+// Cost:    MODERATE-HIGH - heap__grow itself is rare, but function__* is attached
 //   to attribute growth to your q lambda. Time-box on function-heavy servers, or
 //   copy and remove function__* to attribute by eval text only at near-zero cost.
 // Run:     sudo ./ltrace [PID] heap [SECONDS]
@@ -58,6 +58,8 @@ usdt:L_BIN:l:eval__start
         if ($n > 72) { $n = 72; }
         if ($n < 0) { $n = 0; }
         @et[tid, $d] = str($ep, $n + 1);
+      } else if (($e0 >> 58) == 11) {
+        @et[tid, $d] = str($ep);   // (`upd;`t;x): the function's name
       } else {
         @et[tid, $d] = "(ipc list)";
       }
@@ -205,6 +207,8 @@ END
         $x = delete(@src_b, $s);
       }
     }
+    printf("\nNote: the fn named is the one whose allocation reached the OS; a list grown\n");
+    printf("elsewhere can be charged to a neighbour that found the block cache empty.\n");
   }
 
   clear(@ed); clear(@et); clear(@pq); clear(@fd); clear(@fn); clear(@uf);

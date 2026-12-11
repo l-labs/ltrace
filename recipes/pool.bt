@@ -1,7 +1,7 @@
 // ASKS: Is the -s N worker pool busy, idle or skewed across slots?
 // READ: 5s line: busy %, task p50/p95, skew; Ctrl-C: per-slot table.
 // COST: High under parallel load (task__* per chunk); time-box.
-// pool.bt — Is the -s N worker pool busy, idle, or skewed across slots?
+// pool.bt - Is the -s N worker pool busy, idle, or skewed across slots?
 //
 // Answers: Are parallel chunks saturating your -s N threads, sitting mostly
 //   serial/idle between waves, stealing chunks on main, or suffering straggler
@@ -176,9 +176,9 @@ interval:s:5
     $mx = @iv_max_us;
     $b50 = @iv_b50;
     $b95 = @iv_b95;
-    printf("%s  pool %d slots  tasks %d (%d.%d/s)  busy %d.%d%%  p50 %s  p95 %s  max %d.%dms",
+    printf("%s  pool %d slots  tasks %d (%d.%d/s)  busy %d.%d%%  p50 %s  p95 %s  max %d.%03dms",
            strftime("%H:%M:%S", nsecs), $slots, $dn, $r10 / 10, $r10 % 10,
-           $pct10 / 10, $pct10 % 10, @bl[$b50], @bl[$b95], $mx / 1000, ($mx % 1000) / 100);
+           $pct10 / 10, $pct10 % 10, @bl[$b50], @bl[$b95], $mx / 1000, $mx % 1000);
     $max_sb = @iv_max_sb;
     $min_sb = @iv_min_sb;
     if (@iv_act >= 2 && $min_sb > 0) {
@@ -247,9 +247,9 @@ END
       if (!$g95 && $cum >= $t95) { $b95 = $i; $g95 = 1; }
       if (!$g99 && $cum >= $t99) { $b99 = $i; $g99 = 1; }
     }
-    printf("Task latency: p50 %s  p95 %s  p99 %s  max %d.%dms",
+    printf("Task latency: p50 %s  p95 %s  p99 %s  max %d.%03dms",
            @bl[$b50], @bl[$b95], @bl[$b99],
-           @ses_max_us / 1000, (@ses_max_us % 1000) / 100);
+           @ses_max_us / 1000, @ses_max_us % 1000);
   }
 }
 

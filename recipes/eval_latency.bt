@@ -1,16 +1,19 @@
-// ASKS: Which queries are slow (>50ms), and eval p50/p95/p99 by kind?
+// ASKS: Which queries are slow (>50ms)? Eval p50/p95/p99, time by kind?
 // READ: SLOW line: ms, hN/kind, text; 5s line: rate, p50/p95/p99, max.
 // COST: Low-moderate: eval__start/done only (~0.6us each); prod-safe.
-// eval_latency.bt — Which queries are slow, and what is L's latency distribution?
+// eval_latency.bt - Which queries are slow, and what is L's latency distribution?
 //
 // Answers: Is the whole server slow or just a few queries? Which queries exceed
 //   the slow threshold (default 50 ms), and what are p50/p95/p99 by interval and kind?
 // Output:  Silent when idle. Prints a live SLOW line immediately for each eval
 //   over 50 ms (with handle/kind and text; the first 20 per 5 s, then a count),
 //   plus a compact 1-line summary every
-//   5s of activity. On Ctrl-C, prints session percentiles, a breakdown by kind
-//   (sync/async/script/console/http/timer), and top 10 slow queries.
-// Cost:    LOW to moderate — attaches eval__start/eval__done only; safe to leave
+//   5s of activity. On Ctrl-C, prints session percentiles, time by kind
+//   (sync/async/script/console/http/timer; SELF excludes nested evals, so its
+//   SHARE sums to 100%), top 10 slow queries, and an "Unfinished at stop" line
+//   when the latest top-level eval has no done after 50 ms (still running, or
+//   L exited inside it: the line that ends L never reaches eval__done).
+// Cost:    LOW to moderate - attaches eval__start/eval__done only; safe to leave
 //   running on production servers (only script loads burst high rates).
 // Tune:    Edit 50000 (50 ms slow threshold in us) or `interval:s:5` below.
 // Run:     sudo ./ltrace [PID] evals [SECONDS]
@@ -39,6 +42,7 @@ BEGIN
   for ($i : 0..22) { @pebkt[$i] = (uint64)0; }
   for ($k : 0..6)  { @kn[$k] = sum((uint64)0); }
   @tot_n = sum((uint64)0); @tot_us = sum((uint64)0); @slow_tot = sum((uint64)0);
+  @tot_ex = sum((uint64)0);
 }
 
 usdt:L_BIN:l:eval__start
@@ -47,6 +51,8 @@ usdt:L_BIN:l:eval__start
   @ed[tid] = $d;
   @ek[tid, $d] = arg1;
   @et0[tid, $d] = nsecs;
+  @ech[tid, $d] = (uint64)0;
+  if ($d == 1) { @ut = tid; }   // latest top-level start, read once in END
   $p = arg2 & 0x3ffffffffffffff;
   if (arg1 == 5) {
     @et[tid, $d] = ".z.ts";
@@ -65,6 +71,8 @@ usdt:L_BIN:l:eval__start
         if ($n > 100) { $n = 100; }
         if ($n < 0) { $n = 0; }
         @et[tid, $d] = str($ep, $n + 1);
+      } else if (($e0 >> 58) == 11) {
+        @et[tid, $d] = str($ep);   // (`upd;`t;x): the function's name
       } else {
         @et[tid, $d] = "(ipc list)";
       }
@@ -85,6 +93,10 @@ usdt:L_BIN:l:eval__done
   $us = (uint64)$ns / 1000;
   $k = @ek[tid, $d];
   $txt = @et[tid, $d];
+  // Self time: this eval less the evals nested in it (a \l's script lines).
+  $ex = (int64)$us - (int64)@ech[tid, $d];
+  if ($ex < 0) { $ex = 0; }
+  if ($d > 1) { @ech[tid, $d - 1] = @ech[tid, $d - 1] + $us; }
 
   $b = 0;
 
@@ -106,6 +118,8 @@ usdt:L_BIN:l:eval__done
   @tot_us = sum($us);
   @kn[$k] = sum((uint64)1);
   @kus[$k] = sum($us);
+  @kex[$k] = sum((uint64)$ex);
+  @tot_ex = sum((uint64)$ex);
   if ($us > @kmax[$k]) { @kmax[$k] = $us; }
 
   if ($us >= @iv_max_us) {
@@ -139,6 +153,7 @@ usdt:L_BIN:l:eval__done
   $x = delete(@et0, (tid, $d));
   $x = delete(@ek, (tid, $d));
   $x = delete(@et, (tid, $d));
+  $x = delete(@ech, (tid, $d));
   @ed[tid] = $d - 1;
 }
 
@@ -171,13 +186,13 @@ interval:s:5
     $kl = has_key(@kname, $mk) ? @kname[$mk] : "?";
     $r10 = ($dn * 10) / 5;
     if ($dn >= 50) {
-      printf("%s  evals %d/s (%d)  p50 %s  p95 %s  p99 %s  max %d.%dms",
+      printf("%s  evals %d/s (%d)  p50 %s  p95 %s  p99 %s  max %d.%03dms",
              strftime("%H:%M:%S", nsecs), $dn / 5, $dn,
-             @bl[$b50], @bl[$b95], @bl[$b99], $mx / 1000, ($mx % 1000) / 100);
+             @bl[$b50], @bl[$b95], @bl[$b99], $mx / 1000, $mx % 1000);
     } else {
-      printf("%s  evals %d.%d/s (%d)  p50 %s  p95 %s  p99 %s  max %d.%dms",
+      printf("%s  evals %d.%d/s (%d)  p50 %s  p95 %s  p99 %s  max %d.%03dms",
              strftime("%H:%M:%S", nsecs), $r10 / 10, $r10 % 10, $dn,
-             @bl[$b50], @bl[$b95], @bl[$b99], $mx / 1000, ($mx % 1000) / 100);
+             @bl[$b50], @bl[$b95], @bl[$b99], $mx / 1000, $mx % 1000);
     }
     if (@iv_max_h > 0) {
       printf("  slowest: h%d %s \"%s\"\n", @iv_max_h, $kl, @iv_max_q);
@@ -221,24 +236,27 @@ END
     $mx = @ses_max_us;
     printf("Total: %d evals (%d.%d/s)  slow (>50ms): %d\n",
            $tn, $r10 / 10, $r10 % 10, (uint64)@slow_tot);
-    printf("Latency: p50 %s  p95 %s  p99 %s  max %d.%dms\n",
-           @bl[$b50], @bl[$b95], @bl[$b99], $mx / 1000, ($mx % 1000) / 100);
+    printf("Latency: p50 %s  p95 %s  p99 %s  max %d.%03dms\n",
+           @bl[$b50], @bl[$b95], @bl[$b99], $mx / 1000, $mx % 1000);
 
-    $tu = (uint64)@tot_us;
+    $te = (uint64)@tot_ex;
     printf("\nBy kind:\n");
-    printf("  KIND       EVALS    TOTAL MS  SHARE    AVG US    MAX MS\n");
+    printf("  KIND       EVALS     INCL MS     SELF MS  SHARE    AVG US    MAX MS\n");
     for ($k : 0..6) {
       $kc = (uint64)@kn[$k];
       if ($kc > 0) {
         $ku = (uint64)@kus[$k];
+        $ke = (uint64)@kex[$k];
         $km = @kmax[$k];
-        $pct10 = $tu > 0 ? ($ku * 1000) / $tu : (uint64)0;
-        printf("  %-8s %7d  %8d.%d  %3d.%d%%  %8d  %6d.%d\n",
+        $pct10 = $te > 0 ? ($ke * 1000) / $te : (uint64)0;
+        printf("  %-8s %7d  %8d.%d  %8d.%d  %3d.%d%%  %8d  %4d.%03d\n",
                @kname[$k], $kc, $ku / 1000, ($ku % 1000) / 100,
+               $ke / 1000, ($ke % 1000) / 100,
                $pct10 / 10, $pct10 % 10, $ku / $kc,
-               $km / 1000, ($km % 1000) / 100);
+               $km / 1000, $km % 1000);
       }
     }
+    printf("  (INCL counts a nested eval in its parent too; SHARE is of SELF.)\n");
 
     if (@slow_tot > 0) {
       printf("\nTop slow evaluations (>50ms, by total time):\n");
@@ -257,9 +275,9 @@ END
           $q = @top_q;
           $sc = (uint64)@slow_n[$q];
           $sm = @slow_max[$q];
-          printf("  %2d  %5d  %7d.%d  %6d.%d  %s\n",
+          printf("  %2d  %5d  %7d.%d  %4d.%03d  %s\n",
                  $rank + 1, $sc, $best / 1000, ($best % 1000) / 100,
-                 $sm / 1000, ($sm % 1000) / 100, $q);
+                 $sm / 1000, $sm % 1000, $q);
           $x = delete(@slow_us, $q);
         }
       }
@@ -276,9 +294,30 @@ END
     }
   }
 
+  // The latest top-level eval, if it has no done (its start is still in
+  // @et0) and is over 50 ms old: still running, or L exited inside it (a
+  // line that ends L fires no eval__done). One key read, no map walk: a
+  // walk over @et0 here made END too complex for the verifier.
+  $ut = @ut;
+  if (has_key(@et0, ($ut, 1))) {
+    $ua = (int64)nsecs - (int64)@et0[$ut, 1];
+    if ($ua > 50000000) {
+      $uu = (uint64)$ua / 1000;
+      if ($tn == 0) {
+        printf("\n== Evaluation latency (%d.%ds) =========================================\n",
+               $el_ms / 1000, ($el_ms % 1000) / 100);
+      }
+      $ok = @ek[$ut, 1];
+      $ol = has_key(@kname, $ok) ? @kname[$ok] : "?";
+      printf("\nUnfinished at stop (still running, or L exited inside it): %d.%dms  %s  tid %d  %s\n",
+             $uu / 1000, ($uu % 1000) / 100, $ol, $ut, @et[$ut, 1]);
+    }
+  }
+
   clear(@kname); clear(@bl); clear(@ed); clear(@ek); clear(@et0); clear(@et);
   clear(@ebkt); clear(@pebkt); clear(@ib); clear(@tot_n); clear(@tot_us);
-  clear(@kn); clear(@kus); clear(@kmax);
+  clear(@kn); clear(@kus); clear(@kmax); clear(@ech); clear(@kex);
+  clear(@tot_ex); clear(@ut);
   clear(@iv_max_us); clear(@iv_max_h); clear(@iv_max_k); clear(@iv_max_q);
   clear(@ses_max_us); clear(@ses_max_h); clear(@ses_max_k); clear(@ses_max_q);
   clear(@sl_n); clear(@slow_tot); clear(@slow_n); clear(@slow_us); clear(@slow_max); clear(@top_q);

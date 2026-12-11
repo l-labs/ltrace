@@ -1,7 +1,7 @@
 // ASKS: Which q functions eat the time, and which ones spike?
 // READ: Ctrl-C: your fns by self ms, spikiest by max ms, then k) ones.
 // COST: High: every q lambda call; time-box on busy L, e.g. calls 10.
-// function_time.bt — Which q functions eat the time, and which ones spike? (recipe: calls)
+// function_time.bt - Which q functions eat the time, and which ones spike? (recipe: calls)
 //
 // Answers: Where does q-level CPU/wall time go (self vs inclusive), how often
 //   is each lambda called, and which functions have bad single-call max latency?
@@ -13,7 +13,7 @@
 //   bury your code.
 //   Note: each/over/scan over a typed vector fires one pair for the whole run
 //   (in peach, one per chunk); vectorised primitives (+, sum) are not lambdas.
-// Cost:    HIGH — fires on every q lambda entry/return. Time-box on busy servers
+// Cost:    HIGH - fires on every q lambda entry/return. Time-box on busy servers
 //   (e.g. `sudo ./ltrace calls 10`). On large codebases raise BPFTRACE_MAX_MAP_KEYS.
 // Run:     sudo ./ltrace [PID] calls [SECONDS]
 
@@ -173,8 +173,8 @@ END
     }
     printf("Calls: %d total (%d user, %d L internal k))  self time: %d.%dms\n",
            $tc, (uint64)@u_tot_c, (uint64)@k_tot_c, $te / 1000, ($te % 1000) / 100);
-    printf("Inclusive call latency: p50 %s  p95 %s  p99 %s  max %d.%dms\n",
-           @bl[$b50], @bl[$b95], @bl[$b99], @ses_max_us / 1000, (@ses_max_us % 1000) / 100);
+    printf("Inclusive call latency: p50 %s  p95 %s  p99 %s  max %d.%03dms\n",
+           @bl[$b50], @bl[$b95], @bl[$b99], @ses_max_us / 1000, @ses_max_us % 1000);
   }
 }
 
