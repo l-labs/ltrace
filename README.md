@@ -133,8 +133,8 @@ Attached 1 probe
 Reading a `K` argument: its top 6 bits are a tag and the low 58 bits a payload
 (`arg & 0x3ffffffffffffff`). With tag 0 the payload `p` points at a vector's elements; its type is
 the `int16` at `p - 28` and its count the `int64` at `p - 24`. A char vector (type 10) has no
-terminating NUL: read it with `str(p, count + 1)`. L's PROBES.md documents every probe with a
-worked example.
+terminating NUL: read it with `str(p, count + 1)`. L's probe guide (`docs/PROBES.md` in L's
+documentation) covers every probe with a worked example.
 
 Do not end a script with `exit()`: give seconds instead. bpftrace 0.27.1 left a session running in
 1 of 120 runs that ended with `exit()`.
@@ -195,7 +195,7 @@ over eight workloads). Attached, each event costs about 0.6 µs, and 2.3 µs wit
   is refused, install a bpftrace 0.23.3+ that is not an AppImage and pass `LTRACE_BPFTRACE`.
 - **BusyBox `timeout`** has no `--preserve-status`: leave out the seconds and press Ctrl-C.
 - **macOS**: `ltrace` is Linux only. The same probes are read there by DTrace, on an unpacked L
-  build (the macOS release refuses tracers): see PROBES.md §7 and its `probes.d`.
+  build (the macOS release refuses tracers): see L's probe guide, §7.
 
 ## Build from source
 
