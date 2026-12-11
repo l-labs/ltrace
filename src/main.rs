@@ -1,96 +1,117 @@
-//! ltrace: watch a running L through its built-in probes.
-//! Usage: sudo ./ltrace [PID] RECIPE [SECONDS] | [PID] list [all] | setup [FILE]
-
-#![forbid(unsafe_code)]                                                         // std only, no FFI or unsafe
-use std::collections::{BTreeSet, HashMap};                                      // sorted probes, dev/ino map
-use std::fmt::{self, Write as _};                                               // error display, string build
-use std::fs::{self, File, Permissions};                                         // /proc, ELF, cache staging
+//! ltrace: watch a running L through its built-in USDT probes (Linux x86-64).
+//! Usage: sudo ./ltrace [PID] RECIPE [SEC] | [PID] list [all] | setup | help
+#![forbid(unsafe_code)] use std::collections::{BTreeSet, HashMap};              // no unsafe; probes, dev/ino
+use std::env::consts::{ARCH, OS}; use std::process::{Command, ExitCode};        // target; subcmds, exit status
+use std::ffi::{CStr, OsStr}; use std::fs::{self, File, Permissions};            // NUL-ended names, argv; /proc, ELF
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};                  // pread, dev/ino/uid/mode
-use std::os::unix::process::CommandExt;                                         // exec into bpftrace/timeout
-use std::path::{Path, PathBuf};                                                 // exe and tracer paths
-use std::process::{self, Command, ExitCode, Stdio};                             // pid, subcmds, exit status
-type Res<T = ()> = Result<T, String>;                                           // single error string type
-const PIN: &str = include_str!("../BPFTRACE");                                  // single pin: ver, url, sha
+use std::os::unix::process::CommandExt; use std::path::{Path, PathBuf};         // exec into bpftrace; exe, tracer paths
+type Res<T = ()> = Result<T, String>; type S = &'static str;                    // error string; static table text
+type Rec = (S, S, S, S); type Chk = (S, S, fn() -> Res<String>);                // name/path/desc/.bt; name/fix/check
+const PIN: &str = include_str!("../BPFTRACE"); type V3 = (u32, u32, u32);       // single pin: ver, url, sha; a.b.c
 const CACHE: &str = "/var/cache/ltrace";                                        // root-owned extracted cache
 const AP: &str = "squashfs-root/AppRun";                                        // extracted AppImage runner
-const MIN: (u32, u32, u32) = (0, 23, 3);                                        // older drops count()/sum()
+fn mn() -> V3 { parse_ver(pin("version")).expect("pin") }                       // floor = the pinned tracer version
 const FAM: &str = "eval function load read decode task lock heap error mark";   // 10 public LPT families
-macro_rules! recipes { ($(($n:expr,$p:expr,$d:expr),)*) => {                    // closed recipe registry
- &[$(($n, $p, $d, include_str!(concat!("../", $p))),)*] }; }                    // single include_str! site
-const REC: &[(&str, &str, &str, &str)] = recipes![                              // 11 embedded recipes
-("evals","recipes/eval_latency.bt",                                             // eval hist + slow > 50 ms
- "evaluation latency by kind; text of each over 50ms"),                         // <= 50 chars for help row
-("workload","recipes/workload.bt","evaluations per second by handle and kind"), // evals/s by handle and kind
-("calls","recipes/function_time.bt",                                            // q lambda incl/excl time
- "q function calls, inclusive and exclusive time"),                             // function call profiling
-("slow","recipes/fn_latency.bt","q function latency histogram, mean, max"),     // per-fn latency distribution
-("errors","recipes/errors.bt","every error, trapped or not, and where"),        // raised + swallowed errors
-("heap","recipes/heap.bt","heap growth and the function responsible"),          // chunks + large blocks
-("files","recipes/files.bt","\\l load and file read time by path"),             // script/db load + file reads
-("decodes","recipes/decodes.bt",                                                // compressed-column decodes
- "compressed-column decodes; whole columns flagged"),                           // flags whole-column decode
-("pool","recipes/pool.bt","worker tasks, lanes and busy time by slot"),         // pool utilisation + skew
-("locks","recipes/locks.bt","contended lock waits by lock"),                    // fires only on contention
-("timers","recipes/mytimers.bt",".z.tick/.z.tock and .dbg.probe phases"),];     // user mark phases per thread
-#[derive(Debug, PartialEq, Eq)] enum Cmd { Help, Ver, Setup(Option<String>),    // parsed CLI subcommand
- List(Option<u32>, bool), Run(Option<u32>, String, Option<u32>) }               // list or run on target L
-#[cold] #[inline(never)] fn fail(e: &dyn fmt::Display) -> ExitCode {            // single stderr format site
+macro_rules! recipes { ($(($n:expr,$s:expr,$d:expr),)*) => { &[$(($n,           // closed registry: name,
+ concat!("recipes/", $s, ".bt"), $d, include_str!(concat!("../recipes/",        // recipes/STEM.bt, desc,
+ $s, ".bt"))),)*] }; } const REC: &[Rec] = recipes![                            // embedded body; 10 recipes
+("top","top","live 2s overview: evals, fns, heap, errors, decodes, pool"),      // live 2s dashboard
+("evals","eval_latency","which queries are slow (>50ms) and eval p50/p95/p99"), // slow > 50 ms + percentiles
+("clients","workload","who is loading L: evals/s, busy %, sample by handle"),   // stem workload still works
+("calls","function_time",                                                       // q lambda self/incl time
+ "which q functions eat time: self/incl ms, calls, avg, max"),                  // old calls + slow merged
+("heap","heap","is memory growing: live MB/s and top growing fns/evals"),       // chunks + large blocks
+("decodes","decodes",                                                           // compressed-column decodes
+ "compressed column decodes by type/codec; flags whole cols"),                  // whole columns alerted
+("errors","errors",                                                             // raised + swallowed errors
+ "hidden or storming errors (trapped too), by error/fn/eval"),                  // first-seen + 5s rate
+("files","files","where \\l loads (self/incl) and column reads spend time"),    // \l loads and file reads
+("pool","pool","is the -s N pool busy or skewed: slot %, skew, task p95"),      // worker pool busy and skew
+("locks","locks","internal lock contention: waits, ms, p99 by lock name"),];    // zero cost when uncontended
+#[derive(Debug, PartialEq, Eq)] enum Cmd { Help(Option<String>), Ver,           // parsed CLI subcommand
+ Setup(bool, Option<String>), List(Option<u32>, bool),                          // check-only + FILE; probes
+ Run(Option<u32>, String, Option<u32>) }                                        // PID, recipe or FILE.bt, SEC
+#[cold] #[inline(never)] fn fail(e: &dyn std::fmt::Display) -> ExitCode {       // single stderr format site
  eprintln!("ltrace: {e}"); ExitCode::FAILURE }                                  // uniform prefix, rc 1
-fn er<T, E: fmt::Display>(r: Result<T, E>, w: &str) -> Res<T> {                 // add context to io errors
+fn er<T, E: std::fmt::Display>(r: Result<T, E>, w: &str) -> Res<T> {            // add context to io errors
  r.map_err(|e| format!("{w}: {e}")) }                                           // uniform "who: err" text
-fn ok(c: &mut Command) -> bool { c.status().is_ok_and(|s| s.success()) }        // run child and check rc 0
+fn rd(p: &str) -> Option<String> { fs::read_to_string(p).ok() }                 // optional /proc or /boot read
+fn out(c: &mut Command) -> Option<String> { c.output().ok().filter(|o|          // child stdout iff rc 0
+ o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into()) }       // stdin closed, output captured
 fn chm(p: &Path, m: u32) -> Res {                                               // set exact unix file mode
  er(fs::set_permissions(p, Permissions::from_mode(m)), "chmod") }               // override process umask
 fn is_pub(nm: &str) -> bool {                                                   // true iff public LPT probe
  FAM.split(' ').any(|f| f == nm.split_once("__").map_or(nm, |x| x.0)) }         // family prefix before "__"
-fn is_root() -> bool { fs::read_to_string("/proc/self/status").is_ok_and(|s|    // euid == 0 without unsafe
- s.lines().find_map(|l| l.strip_prefix("Uid:"))                                 // real, eff, saved, fs uids
-  .and_then(|v| v.split_whitespace().nth(1)) == Some("0")) }                    // field 2 is effective uid
+fn is_root() -> bool { rd("/proc/self/status").is_some_and(|s| s.lines().any(   // euid == 0 without unsafe
+ |l| l.starts_with("Uid:") && l.split_whitespace().nth(2) == Some("0"))) }      // Uid: real EFF saved fs
 fn pin(k: &str) -> &'static str { PIN.lines().find_map(|l| { let mut w =        // parse key from BPFTRACE pin
  l.split_whitespace(); (w.next() == Some(k)).then(|| w.next())? }).expect(k) }  // skip # comments; tok 1 -> 2
-fn help(w: &mut impl std::io::Write) { let _ = write!(w, concat!(               // <= 80-col usage + recipes
- "ltrace: watch a running L through its built-in probes.\n  sudo ./ltrace ",    // summary + run prefix
- "[PID] RECIPE [SECONDS]   a recipe below, or your FILE.bt\n  sudo ./ltrace ",  // run + list prefix
- "[PID] list [all]         the probes this L carries\n  sudo ./ltrace setup ",  // list + setup prefix
- "[FILE]             install the tested bpftrace ({})\nPID: needed only when ", // setup + pin version
- "several L run (L says it: .z.i). SECONDS: stop and\nprint after that long; ", // PID + SECONDS note
- "otherwise Ctrl-C prints. In FILE.bt write L_BIN\nwhere the program path ",    // Ctrl-C + L_BIN note
- "goes. Use ./ltrace: sudo may find a distro ltrace.\nrecipes:\n"),             // distro ltrace warning
- pin("version")); for r in REC { let _ = writeln!(w,"  {:<10}{}",r.0,r.2); } }  // generated recipe rows
-fn parse_ver(tx: &str) -> Option<(u32, u32, u32)> { tx.split_whitespace()       // first v?D+.D+(.D+)? token
- .find_map(|tk| { let mut it = tk.strip_prefix('v').unwrap_or(tk)               // strip optional leading v
-  .split(|ch: char| !ch.is_ascii_digit() && ch != '.').next()?.split('.');      // drop -dirty/-1ubuntu1 tail
-  let v = (it.next()?.parse().ok()?, it.next()?.parse().ok()?,                  // require major and minor
-   it.next().map_or(Some(0), |px| px.parse().ok())?);                           // missing patch defaults to 0
-  it.next().is_none().then_some(v) }) }                                         // reject 4+ dot components
-fn gate(bt: &Path, un: bool) -> Res { let mut c = Command::new(if un            // check --version >= 0.23.3
-  { Path::new("unshare") } else { bt });                                        // wrap AppRun in mount ns
- if un { c.args(["--mount", "--propagation", "private"]).arg(bt); }             // isolate AppRun tmpfs mount
- let bd = || format!("cannot read the bpftrace version of {}", bt.display());   // shared gate error text
- let v = c.arg("--version").env("APPIMAGE_EXTRACT_AND_RUN", "1").output().ok()  // FUSE-free AppImage fallback
-  .filter(|o| o.status.success()).and_then(|o| parse_ver(                       // require rc 0 + valid ver
-   &String::from_utf8_lossy(&o.stdout))).ok_or_else(bd)?;                       // parse stdout version line
- if v < MIN { return Err(format!(concat!("bpftrace {}.{}.{} is too old ",       // refuse < 0.23.3 pre-attach
-  "(need 0.23.3): run  sudo ./ltrace setup"), v.0, v.1, v.2)); } Ok(()) }       // setup hint; gate passed
+fn rec(nm: &str) -> Option<&'static Rec> { REC.iter().find(|r| r.0 == nm        // by name, or file stem
+ || r.1 == format!("recipes/{nm}.bt")) }                                        // workload = clients
+fn parse_hdr(bd: &str) -> [Option<&str>; 3] { ["// ASKS:", "// READ:",          // ASKS, READ, COST values from
+ "// COST:"].map(|k| bd.lines().take_while(|l| l.starts_with("//"))             // the leading // block only:
+ .filter_map(|l| l.strip_prefix(k).map(str::trim).filter(|v| !v.is_empty()))    // trimmed, non-empty, and the
+ .last()) }                                                                     // last one wins; else None
+fn help_all(w: &mut impl std::io::Write) { let _ = write!(w, concat!(           // <= 80-col usage + recipes
+  "ltrace: watch a running L live, via its built-in probes (Linux x86-64)",     // what it is, where
+  ".\n  sudo ./ltrace [PID] RECIPE [SEC]   run a recipe below, or ",            // run form
+  "FILE.bt\n  sudo ./ltrace [PID] list [all]     the probes this L ",           // list form
+  "carries\n  sudo ./ltrace setup [FILE|--check] check host, install ",         // setup form
+  "bpftrace {}\n  ./ltrace help [RECIPE]             usage, or how to read ",   // pinned version, help
+  "one recipe\n  ./ltrace -V | --version            version and pinned ",       // version form
+  "bpftrace\nPID: auto-picked if one L runs; else pass it (print .z.i in ",     // how to find the PID
+  "L, or ps -ef).\nSEC stops and prints; else Ctrl-C does. In FILE.bt ",        // SEC, own scripts
+  "write L_BIN where the\nprogram path goes. Type ./ltrace: sudo may find a ",  // L_BIN, distro ltrace
+  "distro ltrace first.\nrecipes:\n"), pin("version"));                         // then the REC rows
+ for r in REC { let _ = writeln!(w, "  {:<10}{}", r.0, r.2); }                  // generated, never copied
+ let _ = write!(w, concat!("examples:\n  sudo ./ltrace top 30            ",     // worked examples:
+  "live overview for 30 seconds\n  sudo ./ltrace evals 15          slow ",      // dashboard, slow
+  "queries and eval latency\n  sudo ./ltrace 3000417 calls 10  q function ",    // queries, explicit PID
+  "time in L 3000417\nfirst time? run: sudo ./ltrace setup\n")); }              // onboarding hint
+fn help_rec(nm: &str, w: &mut impl std::io::Write) -> Res {                     // how to read one recipe
+ let r = rec(nm).ok_or_else(|| format!("unknown recipe '{nm}'; valid: {}",      // unknown: list the names
+  REC.iter().map(|r| r.0).collect::<Vec<_>>().join(", ")))?;                    // in menu order
+ let [ak, re, cs] = parse_hdr(r.3); let _ = write!(w, concat!(                  // the .bt header lines
+  "{} ({})\nasks: {}\nread: {}\ncost: {}\nrun:  sudo ./ltrace {} 10  ",         // name, file, three tags
+  "(no 10: Ctrl-C stops; PID first if several L)\n"), r.0, r.1,                 // timed example
+  ak.unwrap_or(r.2), re.unwrap_or("-"), cs.unwrap_or("-"), r.0); Ok(()) }       // asks falls back to desc
+fn parse_ver(tx: &str) -> Option<V3> { tx.split_whitespace().find_map(|tk| {    // first v?D+.D+(.D+)? token
+ let mut it = tk.strip_prefix('v').unwrap_or(tk).split(|c: char|                // strip optional leading v,
+  !c.is_ascii_digit() && c != '.').next()?.split('.'); let v =                  // drop -dirty/-1ubuntu1 tail
+  (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()                // require major and minor,
+  .map_or(Some(0), |p| p.parse().ok())?); it.next().is_none().then_some(v) }) } // patch 0; no 4th part
+fn chk_cfg(tx: &str) -> Res<String> { let ks = ["CONFIG_UPROBE_EVENTS=y",       // uprobes + bpf() syscall
+ "CONFIG_BPF_SYSCALL=y"]; let ms: Vec<_> = ks.into_iter().filter(|&k|           // exact line: "# .. not set",
+ !tx.lines().any(|l| l.trim() == k)).collect(); if ms.is_empty() {              // =n and prefixes all fail
+  Ok(ks.join(", ")) } else { Err(format!("missing {}", ms.join(", "))) } }      // pass, or name what is missing
+fn tc(bt: &Path, sec: Option<u32>) -> Command { let mut a = vec![];             // tracer argv, gate and run:
+ let s = sec.map(|s| s.to_string()); if let Some(s) = s.as_deref() { a.extend(  // SIGINT after SEC prints
+  ["timeout", "--preserve-status", "-s", "INT", s].map(OsStr::new)); }          // like Ctrl-C does; cached
+ if is_root() { a.extend(["unshare", "--mount", "--propagation", "private"]     // AppRun always runs in a private
+  .map(OsStr::new)); } a.push(bt.as_os_str()); let mut c = Command::new(        // mount ns (never leaks a mount);
+  a.remove(0)); c.args(a).env("APPIMAGE_EXTRACT_AND_RUN", "1"); c }             // first word is the program
+fn gate(bt: &Path) -> Res<V3> { let v = out(tc(bt, None)                        // check --version >= the pin:
+ .arg("--version")).and_then(|s| parse_ver(&s)).ok_or_else(|| format!(          // rc 0 + version, else one
+ "cannot read the bpftrace version of {}", bt.display()))?; if v < mn() {       // shared gate error text
+  return Err(format!(concat!("bpftrace {}.{}.{} is too old (need {}): ",        // refuse < pin pre-attach
+  "run  sudo ./ltrace setup"), v.0, v.1, v.2, pin("version"))); } Ok(v) }       // setup hint; else version
 fn a4(x: usize) -> Option<usize> { x.checked_add(3).map(|v| v & !3) }           // 4-byte ELF note alignment
 fn le<const N: usize>(b: &[u8], i: usize) -> [u8; N] {                          // panic-free LE slice copy
  b.get(i..i + N).and_then(|s| s.try_into().ok()).unwrap_or([0; N]) }            // zero if slice too short
 fn r32(b: &[u8], i: usize) -> u32 { u32::from_le_bytes(le(b, i)) }              // decode LE u32 at offset i
 fn r64(b: &[u8], i: usize) -> u64 { u64::from_le_bytes(le(b, i)) }              // decode LE u64 at offset i
 fn walk_notes(b: &[u8], out: &mut BTreeSet<String>) { let mut o = 0usize;       // parse ELF SHT_NOTE section
- while let Some(h) = o.checked_add(12).and_then(|e| b.get(o..e)) {              // 12-byte Elf64_Nhdr
-  let Some((nm, dc, de)) = o.checked_add(12).and_then(|ns| {                    // checked note slice bounds
-   let ne = ns.checked_add(r32(h, 0).try_into().ok()?)?; let ds = a4(ne)?;      // owner end, 4-aligned desc
-   let de = ds.checked_add(r32(h, 4).try_into().ok()?)?;                        // desc end; stop on overflow
-   Some((b.get(ns..ne)?, b.get(ds..de)?, de)) }) else { break };                // truncated note stops walk
-  if r32(h, 8) == 3 && nm == b"stapsdt\0" && let Some(rt) = dc.get(24..)        // NT_STAPSDT + skip 3 u64s
-   .and_then(|r| r.strip_prefix(b"l\0")) && let Some(z) = rt.iter().position(   // require provider "l\0"
-   |&c| c == 0) && z > 0 && let Ok(sv) = std::str::from_utf8(&rt[..z])          // non-empty NUL-ended probe
-   { out.insert(sv.into()); }                                                   // store UTF-8 probe name
+ while let Some((ty, nm, dc, de)) = o.checked_add(12).and_then(|ns| {           // 12-byte Elf64_Nhdr, then
+  let h = b.get(o..ns)?; let ne = ns.checked_add(r32(h, 0).try_into().ok()?)?;  // checked owner end,
+  let ds = a4(ne)?; let de = ds.checked_add(r32(h, 4).try_into().ok()?)?;       // 4-aligned desc + desc end;
+  Some((r32(h, 8), b.get(ns..ne)?, b.get(ds..de)?, de)) }) {                    // truncated note stops walk
+  if ty == 3 && nm == b"stapsdt\0" && let Some(sv) = dc.get(24..)               // NT_STAPSDT + skip 3 u64s,
+   .and_then(|r| CStr::from_bytes_until_nul(r.strip_prefix(b"l\0")?).ok()?      // provider "l\0", then a
+   .to_str().ok()).filter(|s| !s.is_empty()) { out.insert(sv.into()); }         // non-empty NUL-ended UTF-8
   let Some(nx) = a4(de).filter(|&v| v > o) else { break }; o = nx; } }          // next 4-aligned note offset
 fn elf_probes(f: &File) -> BTreeSet<String> { let (mut out, mut eh) =           // read only Ehdr + SHT_NOTE
  (BTreeSet::new(), [0u8; 64]); if f.read_exact_at(&mut eh, 0).is_err()          // 64-byte Elf64_Ehdr read
-  || &eh[0..4] != b"\x7fELF" || eh[4] != 2 || eh[5] != 1 { return out; }        // require ELF64 little-endian
+  || !eh.starts_with(b"\x7fELF\x02\x01") { return out; }                        // require ELF64 little-endian
  let (sho, shn) = (r64(&eh, 40), u16::from_le_bytes(le(&eh, 60)));              // e_shoff, e_shnum
  if sho == 0 || u16::from_le_bytes(le(&eh, 58)) != 64 || shn == 0 || shn > 4096 // e_shentsize == 64 + cap
   { return out; } let mut sh = vec![0; usize::from(shn) * 64];                  // section header table bytes
@@ -106,128 +127,191 @@ fn pid_probes(p: u32) -> Res<BTreeSet<String>> { let d = format!("/proc/{p}");  
   .ok_or_else(|| format!("process {p} has no L probes")) }                      // non-L binary error
 fn pick_l(pd: Option<u32>) -> Res<(u32, BTreeSet<String>)> {                    // explicit PID or auto-find
  if let Some(p) = pd { return Ok((p, pid_probes(p)?)); }                        // user supplied explicit PID
- let (me, mut sn, mut ht) = (process::id(), HashMap::new(), Vec::new());        // skip self, dedup (dev,ino)
+ let (me, mut sn, mut ht) = (std::process::id(), HashMap::new(), vec![]);       // skip self, dedup (dev,ino)
  for en in er(fs::read_dir("/proc"), "cannot read /proc")?.flatten() {          // walk numeric /proc entries
   let Ok(p) = en.file_name().to_string_lossy().parse::<u32>() else {continue};  // numeric PID dir names only
   let xp = format!("/proc/{p}/exe");                                            // magic link reaches memfd
   if p > 0 && p != me && let Ok(md) = fs::metadata(&xp)                         // skip self, kthreads, zombie
    && *sn.entry((md.dev(), md.ino())).or_insert_with(|| File::open(&xp)         // scan each (dev,ino) once
     .is_ok_and(|f| elf_probes(&f).contains("eval__start"))) { ht.push(p); } }   // L carries l:eval__start
- ht.sort_unstable(); match ht.as_slice() {                                      // require unique L target
+ ht.sort_unstable(); match ht.as_slice() { [p] => Ok((*p, pid_probes(*p)?)),    // unique L: load probe set
   [] => Err("no running L found: start one, or give its PID (.z.i)".into()),    // zero matches
-  [p] => Ok((*p, pid_probes(*p)?)),                                             // single L: load probe set
-  many => { let mut ms = String::from("several L processes; give a PID:");      // multiple L: list cmdlines
-   for &p in many { let mut rw = fs::read(format!("/proc/{p}/cmdline"))         // NUL-separated argv bytes
-     .unwrap_or_default(); for b in &mut rw { if *b == 0 { *b = b' '; } }       // replace NULs with spaces
-    let _ = write!(ms, "\n  {p}  {}", String::from_utf8_lossy(&rw).trim()); }   // indented PID + cmdline
-   Err(ms) } } }                                                                // fail without attaching
+  many => Err(many.iter().fold("several L processes; give a PID:".into(),       // multiple L: list cmdlines
+   |ms: String, p| { let rw = fs::read(format!("/proc/{p}/cmdline"))            // NUL-separated argv bytes
+    .unwrap_or_default(); ms + &format!("\n  {p}  {}", String::from_utf8_lossy( // indented PID + cmdline,
+    &rw).replace('\0', " ").trim()) })) } }                                     // NULs as spaces; no attach
 fn on_path(bin: &str) -> Option<PathBuf> {                                      // locate executable on PATH
  std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(bin)).find(   // search each PATH entry
   |p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)) }    // executable regular file
-fn chk_cache(dr: &Path, ap: &Path) -> Res { for (p, d) in [(Path::new(CACHE),   // verify cache perms + gate
- true), (dr, true), (ap, false)] { let m = er(if d { fs::symlink_metadata(p)    // reject symlinks on dirs
- } else { fs::metadata(p) }, &format!("unsafe cache {}", p.display()))?;        // stat error fails closed
- if (d && !m.file_type().is_dir()) || m.uid() != 0 || m.mode() & 0o022 != 0 {   // require root + !g/o+w
-  return Err(format!(concat!("unsafe cache {} (must be root-owned, ",           // reject writable cache path
-   "not group/other writable)"), p.display())); } } gate(ap, true) }            // verify runner >= 0.23.3
-fn find_bt() -> Res<(PathBuf, bool)> {                                          // resolve (tracer, needs_unsh)
+fn chk_c(opt: bool) -> Res<u32> { let (c, mut md) = (Path::new(CACHE), 0);      // cache owner/mode, -> mode
+ let dr = c.join(pin("sha256")); let ap = dr.join(AP);                          // sha dir + AppRun
+ for (i, p) in [c, dr.as_path(), ap.as_path()].into_iter().enumerate() {        // dir, dir, runner
+  let m = match if i < 2 { fs::symlink_metadata(p) } else { fs::metadata(p) } { // no symlinked dirs
+   Ok(m) => m, Err(e) if opt && e.kind() == std::io::ErrorKind::NotFound        // setup check: absent is ok
+    => { if i == 0 { return Ok(0); } continue; }                                // no cache yet, or partial
+   Err(e) => return Err(format!("unsafe cache {}: {e}", p.display())) };        // stat error fails closed
+  md = if i == 0 { m.mode() } else { md }; if (i < 2 && !m.is_dir())            // keep dir mode; dirs are
+   || m.uid() != 0 || m.mode() & 0o022 != 0 { return Err(format!(               // dirs, all root-owned,
+   "unsafe cache {}: must be root-owned, no g/o+w", p.display())); } } Ok(md) } // not g/o+w; mode or 0
+fn find_bt() -> Res<(PathBuf, V3)> {                                            // (tracer, version)
  if let Some(v) = std::env::var_os("LTRACE_BPFTRACE") {                         // 1. env override, no fallback
   if v.is_empty() { return Err("LTRACE_BPFTRACE is empty".into()); }            // empty override fails closed
-  let p = PathBuf::from(v); gate(&p, false)?; return Ok((p, false)); }          // override must pass gate
- let dr = Path::new(CACHE).join(pin("sha256")); let ap = dr.join(AP);           // 2. extracted pinned cache
- if ap.exists() { chk_cache(&dr, &ap)?; return Ok((ap, true)); }                // cache present: no fallback
+  let p = PathBuf::from(v); return gate(&p).map(|g| (p, g)); }                  // must pass gate
+ let a = Path::new(CACHE).join(pin("sha256")).join(AP);                         // 2. extracted pinned cache
+ if a.exists() { chk_c(false)?; return gate(&a).map(|g| (a, g)) }               // present: no fallback
  let p = on_path("bpftrace").ok_or("no bpftrace: run  sudo ./ltrace setup")?;   // 3. distro bpftrace on PATH
- gate(&p, false)?; Ok((p, false)) }                                             // distro tracer must pass gate
-fn setup(file: Option<&str>) -> Res { if std::env::consts::ARCH != "x86_64" {   // Linux arm64 L has L_PROBES 0
-  return Err(concat!("setup is x86-64 only; ",                                  // x86-64 AppImage only
-   "install bpftrace 0.23.3+ from your distro").into()); }                      // arch guard
- let (sha, ver, url) = (pin("sha256"), pin("version"), pin("url"));             // fields from BPFTRACE pin
- let dst = Path::new(CACHE).join(sha); let ap = dst.join(AP);                   // final cache dir + AppRun
- let rdy = || println!("ltrace: bpftrace {ver} ready at {}", dst.display());    // setup success banner
- if ap.exists() { chk_cache(&dst, &ap)?; rdy(); return Ok(()); }                // idempotent offline re-run
- er(fs::create_dir_all(CACHE), CACHE)?; chm(Path::new(CACHE), 0o755)?;          // ensure 0755 /var/cache/ltrace
- let stg = Path::new(CACHE).join(format!(".{sha}.{}", process::id()));          // atomic per-pid stage dir
- let _ = fs::remove_dir_all(&stg); er(fs::create_dir(&stg), "stage")?;          // create clean staging dir
- let res = (|| -> Res { chm(&stg, 0o755)?; let img = stg.join("bt.AppImage");   // auto-clean stage on failure
-  if let Some(src) = file { er(fs::copy(src, &img), src)?; } else {             // offline setup FILE copy
-   let (b, a) = on_path("curl").map(|p| (p, &["-fsSL", "-o"][..]))              // prefer curl on PATH
-    .or_else(|| on_path("wget").map(|p| (p, &["-qO"][..])))                     // fallback to wget on PATH
-    .ok_or("setup needs curl or wget")?;                                        // neither downloader found
-   if !ok(Command::new(b).args(a).arg(&img).arg(url))                           // fail-fast silent download
-    { return Err(format!("download failed: {url}")); } }                        // download failed
-  let so = er(Command::new("sha256sum").arg(&img).output(), "sha256sum")?;      // verify digest before chmod
-  if !so.status.success() || String::from_utf8_lossy(&so.stdout)                // check rc 0 and hex digest
-   .split_whitespace().next() != Some(sha) { return Err(                        // exact pin sha256 required
-   "checksum mismatch; nothing installed".into()); } chm(&img, 0o755)?;         // abort or mark executable
-  if !ok(Command::new(&img).arg("--appimage-extract").current_dir(&stg)         // extract squashfs once
-   .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()))           // silence squashfs output
-   { return Err("extract failed; nothing installed".into()); }                  // extraction failed
-  let _ = fs::remove_file(&img); gate(&stg.join(AP), true)?;                    // drop 195 MB img + gate
-  if let Err(e) = fs::rename(&stg, &dst) && !ap.exists()                        // publish atomically or race
-   { return Err(format!("install {}: {e}", dst.display())); } rdy(); Ok(())     // report ready on stdout
- })(); let _ = fs::remove_dir_all(&stg);                                        // clean failed or raced stage
- if res.is_err() { let _ = fs::remove_dir(CACHE); } res }                       // drop empty cache on error
+ let g = gate(&p)?; Ok((p, g)) }                                                // distro tracer must pass gate
+const CHECKS: &[Chk] = &[("os+arch",                                            // setup checks, all always run
+ "use Linux x86-64 (macOS: DTrace, docs/PROBES.md)", || { let s =               // 1. the one supported target,
+  format!("{OS} {ARCH}"); if s == "linux x86_64" { Ok(s) } else { Err(s) } }),  // fixed at compile time
+ ("config", "use a kernel with CONFIG_UPROBE_EVENTS, CONFIG_BPF_SYSCALL",       // 4. kernel options
+  || rd("/proc/sys/kernel/osrelease").and_then(|r| rd(&format!(                 // /boot/config-RELEASE,
+  "/boot/config-{}", r.trim()))).or_else(|| [("zcat", &[][..]), ("gzip",        // else /proc/config.gz
+  &["-dc"][..])].into_iter().find_map(|(b, a)| out(Command::new(b).args(a)      // via zcat or gzip -dc
+  .arg("/proc/config.gz")).filter(|s| !s.is_empty()))).map_or_else(|| Ok(       // rc 0 and non-empty
+  "WARN cannot verify (no kernel config found)".into()), |t| chk_cfg(&t))),     // unreadable: warn only
+ ("root", "sudo ./ltrace setup", || is_root().then(|| "euid 0".into())          // 5. needed to attach
+  .ok_or_else(|| "not root".into())),                                           // and to read /proc/PID/exe
+ ("bpftrace", "sudo ./ltrace setup", || if !is_root() && Path::new(CACHE)       // 6. pinned or PATH tracer; a
+  .join(pin("sha256")).join(AP).exists() && chk_c(true).is_ok() { Ok(           // plain user cannot run AppRun,
+  "WARN pinned cache present (version check needs root)".into()) } else {       // so a safe cache is a WARN
+  find_bt().map(|(p, v)| format!("v{}.{}.{} ({})", v.0, v.1, v.2, if p          // version + "pinned" or its path;
+  .starts_with(CACHE) { "pinned".into() } else { p.display().to_string() }      // cut the path / the fix hint
+  )).map_err(|e| e[..e.find(" of ").or_else(|| e.find(": run"))                 // from the error text
+  .unwrap_or(e.len())].into()) }),                                              // (plain error out)
+ ("bpf", "root, CAP_BPF+CAP_PERFMON, no lockdown (/sys/kernel/security)", || {  // 7. the tracer loads a program:
+  if !is_root() { return Ok("WARN skipped (needs root)".into()); }              // loading needs root
+  let (p, _) = find_bt().map_err(|_| "no usable bpftrace")?; let mut c =        // a 3-line probe: sum, per-CPU
+  tc(&p, Some(5)); c.args(["-e", concat!("BEGIN { @a[1] = sum(2); for ($i",     // read (for over a sum map),
+  " : 0..2) { @t = sum($i); } for ($kv : @a) { @s = 1; } print(@t); ",          // range loop; prints "@t: 1"
+  "exit(); }")]);                                                               // then exits at once
+  out(&mut c).filter(|s| s.contains("@t: 1")).map(|_| "loads a 3-feature probe" // rc 0 and the marker
+  .into())                                                                      // pass text
+  .ok_or_else(|| "bpftrace cannot load a program".into()) }),                   // lockdown, no CAP_BPF, seccomp
+ ("tools", "install coreutils, util-linux and curl (or wget)", || {             // 7. helpers setup/run use
+  let dl = ["curl", "wget"].into_iter().find(|t| on_path(t).is_some());         // either downloader
+  let ms: Vec<_> = ["unshare", "timeout", "sha256sum"].into_iter().filter(|t|   // util-linux, coreutils
+   on_path(t).is_none()).chain(dl.is_none().then_some("curl")).collect();       // names not on PATH
+  ms.is_empty().then(|| format!("unshare, timeout, sha256sum, {}",              // all found,
+   dl.unwrap_or_default())).ok_or_else(|| ms.join(", ") + " missing") }),       // or list missing
+ ("cache", concat!("sudo chown -R root:root /var/cache/ltrace && sudo ",        // 8. root-owned cache
+  "chmod -R go-w /var/cache/ltrace"), || chk_c(true).map(|m| match m {          // exact repair command
+  0 => "no cache yet".into(), m => format!("{CACHE} mode {:o}", m & 0o777) })), // absent is fine
+ ("L", "", || match pick_l(None) { Ok((p, ps)) => Ok(format!(                   // 9. advisory: a target L
+  "pid {p} ({} public probes)", ps.iter().filter(|s| is_pub(s)).count())),      // 17 on a current L
+  Err(e) if e.starts_with("several") => Err("several; pass a PID".into()),      // ambiguous target
+  Err(_) if !is_root() => Err("none visible without root".into()),              // others' exe needs root
+  Err(_) => Err("none running (start L, or pass its PID: .z.i)".into()) })];    // nothing to attach to
+fn install_bt(file: Option<&str>) -> Res { let (sha, c) = (pin("sha256"),       // fetch, verify, extract pin
+ Path::new(CACHE)); let (dst, stg) = (c.join(sha), c.join(format!(".{sha}.{}",  // target + per-pid stage
+ std::process::id()))); er(fs::create_dir_all(c), CACHE)?; chm(c, 0o755)?;      // /var/cache/ltrace at 0755
+ let _ = fs::remove_dir_all(&stg); er(fs::create_dir(&stg), "stage")?;          // clean stale stage, recreate
+ let res = (|| -> Res { chm(&stg, 0o755)?; let img = stg.join("bt.AppImage");   // removed on any exit; img
+  if let Some(s) = file { er(fs::copy(s, &img), s)?; } else {                   // offline setup FILE copy
+   let (b, a) = [("curl", &["-fsSL", "-o"][..]), ("wget", &["-qO"][..])]        // prefer curl, else wget
+    .into_iter().find_map(|(n, a)| on_path(n).map(|p| (p, a)))                  // first one on PATH
+    .ok_or("setup needs curl or wget")?; let u = pin("url");                    // neither: fail
+   er(Command::new(b).args(a).arg(&img).arg(u).status(), u)?.success()          // fail-fast silent download
+    .then_some(()).ok_or_else(|| format!("download failed: {u}"))?; }           // non-zero rc stops here
+  out(Command::new("sha256sum").arg(&img)).filter(|d| d.split_whitespace()      // verify digest before chmod
+   .next() == Some(sha)).ok_or("checksum mismatch; nothing installed")?;        // exact pin sha256 required
+  chm(&img, 0o755)?; out(Command::new(&img).arg("--appimage-extract")           // mark executable, extract
+   .current_dir(&stg)).ok_or("extract failed; nothing installed")?;             // squashfs, output captured
+  let _ = fs::remove_file(&img); gate(&stg.join(AP))?;                          // drop 195 MB img + gate
+ if gate(&dst.join(AP)).is_err() { let _ = fs::remove_dir_all(&dst); }          // drop a broken tree first
+  if let Err(e) = fs::rename(&stg, &dst) && gate(&dst.join(AP)).is_err()        // publish atomically or race
+   { return Err(format!("install {}: {e}", dst.display())); }                   // lost and nothing there
+  println!("ltrace: bpftrace {} ready at {}", pin("version"), dst.display());   // setup success banner
+  Ok(()) })(); let _ = fs::remove_dir_all(&stg);                                // clean failed or raced stage
+ if res.is_err() { let _ = fs::remove_dir(c); } res }                           // drop empty cache on error
+fn setup(co: bool, file: Option<&str>) -> Res<ExitCode> { let mut rs = vec![];  // checks, then maybe install
+ for &(nm, fx, f) in CHECKS { let (st, dt) = match f() {                        // run every check
+   Ok(d) => d.strip_prefix("WARN ").map(str::to_owned)                          // "WARN " detail: advisory
+    .map_or(("PASS", d), |v| ("WARN", v)),                                      // else a pass
+   Err(e) => (if fx.is_empty() { "WARN" } else { "FAIL" }, e) };                // no fix (L): fail only warns
+  println!("{st} {nm}: {dt}"); if st == "FAIL" { println!("  fix: {fx}"); }     // exact command under a FAIL
+  rs.push((nm, st)); } let n = |s| rs.iter().filter(|r| r.1 == s).count();      // tally one status
+ let ok = !co && std::env::var_os("LTRACE_BPFTRACE").is_none() && [("root",     // install iff not --check, not
+  "PASS"), ("os+arch", "PASS"), ("cache", "PASS"), ("bpftrace", "FAIL")]        // forced, root, linux, a safe
+  .iter().all(|r| rs.contains(r)); if ok { install_bt(file)?; }                 // cache and a failed tracer
+ let (wn, bad) = (n("WARN"), n("FAIL") - usize::from(ok)); if bad > 0 {         // a done install fixed a FAIL
+  println!("not ready: {bad} failing"); } else { println!("ready: {}/{}{}",     // rc 1, no extra error; or
+  CHECKS.len() - wn, CHECKS.len(), if wn > 0 { format!(" ({wn} warn)") }        // all required passed, with
+  else { String::new() }); } Ok(ExitCode::from(u8::from(bad > 0))) }            // advisory count; rc 0 iff ok
 fn parse_args(a: &[&str]) -> Res<Cmd> { let pos = |s: &str, w| s.parse().ok()   // pure CLI grammar parser
   .filter(|&n| n > 0).ok_or_else(|| format!("invalid {w} '{s}'"));              // positive u32 (> 0) helper
- match a { [] | ["-h" | "--help"] => return Ok(Cmd::Help),                      // help needs no root
-  ["-V" | "--version"] => return Ok(Cmd::Ver), ["setup", rs @ ..] => return     // version or setup subcmd
-  match rs { [] => Ok(Cmd::Setup(None)), [f] => Ok(Cmd::Setup(Some((*f).into()) // online or offline setup
-  )), [x, ..] => Err(format!("unexpected argument '{x}'")) }, _ => {} }         // extra arg after setup
- let (pd, rt) = match a.first() {                                               // optional leading numeric PID
+ let bad = |x: &str| Err(format!("unexpected argument '{x}'"));                 // one extra-argument error
+ match a { [] | ["-h" | "--help" | "help"] => return Ok(Cmd::Help(None)),       // usage, no root needed
+  ["help", r] => return Ok(Cmd::Help(Some((*r).into()))),                       // how to read one recipe
+  ["-V" | "--version"] => return Ok(Cmd::Ver),                                  // version + pin
+  ["help", _, x, ..] | ["-h" | "--help" | "-V" | "--version", x, ..] =>         // nothing after these
+   return bad(x), ["setup" | "--setup", rs @ ..] => return match rs {           // setup subcommand
+   [] | ["--check"] => Ok(Cmd::Setup(!rs.is_empty(), None)),                    // --check never installs
+   [f] if !f.starts_with('-') => Ok(Cmd::Setup(false, Some((*f).into()))),      // offline AppImage FILE
+   [_, x, ..] | [x] => bad(x) }, _ => {} } let (pd, rt) = match a.first() {     // bad flag/extra; PID?
   Some(tk) if !tk.is_empty() && tk.bytes().all(|b| b.is_ascii_digit()) =>       // all-digits token is PID
    (Some(pos(tk, "PID")?), &a[1..]), _ => (None, a) };                          // consume PID or auto-find
  match rt { ["list"] => Ok(Cmd::List(pd, false)), ["list", "all"] =>            // public or all probes
   Ok(Cmd::List(pd, true)), ["list", "all", x, ..] | ["list", x, ..] |           // bad modifier or extra arg
-  [_, _, x, ..] => Err(format!("unexpected argument '{x}'")),                   // reject trailing tokens
-  [nm] => Ok(Cmd::Run(pd, (*nm).into(), None)),                                 // untimed recipe or FILE.bt
+  [_, _, x, ..] => bad(x), [nm] => Ok(Cmd::Run(pd, (*nm).into(), None)),        // untimed recipe or FILE.bt
   [nm, sc] => Ok(Cmd::Run(pd, (*nm).into(), Some(pos(sc, "seconds")?))),        // time-boxed run
   [] => Err("missing recipe or command after PID".into()) } }                   // bare PID is incomplete
-fn run(av: &[&str]) -> Res { match parse_args(av)? {                            // parse before root check
- Cmd::Help => { help(&mut std::io::stdout()); Ok(()) }                          // help needs no root
- Cmd::Ver => { println!("ltrace {} (bpftrace {})", env!("CARGO_PKG_VERSION"),   // version + pin on one line
-  pin("version")); Ok(()) }                                                     // exit 0 without root
- _ if !is_root() => Err(format!("needs root: sudo ./ltrace {}", av.join(" "))), // single root check (DESIGN)
- Cmd::Setup(f) => setup(f.as_deref()),                                          // fetch, verify, extract
- Cmd::List(pd, all) => { let (p, ps) = pick_l(pd)?; for n in ps {               // list needs no bpftrace
-  if all || is_pub(&n) { println!("usdt:/proc/{p}/exe:l:{n}"); } } Ok(()) }     // emit sorted usdt specs
- Cmd::Run(pd, nm, sec) => { let mut a = Vec::new();                             // bind L_BIN and exec tracer
-  let bd = REC.iter().find(|&&(n, p, _, _)| n == nm || p == format!(            // built-in name or file stem
-   "recipes/{nm}.bt")).map_or_else(|| if Path::new(&nm).exists() {              // custom .bt file on disk
-    er(fs::read_to_string(&nm), &nm) } else { help(&mut std::io::stderr());     // unknown: show help on err
+fn run(av: &[&str]) -> Res<ExitCode> { let mut so = std::io::stdout();          // parse before root check
+ match parse_args(av)? { Cmd::Help(None) => help_all(&mut so),                  // usage needs no root
+  Cmd::Help(Some(r)) => help_rec(&r, &mut so)?, Cmd::Ver => println!(           // nor recipe help, version
+  "ltrace {} (bpftrace {})", env!("CARGO_PKG_VERSION"), pin("version")),        // version + pin on one line
+  Cmd::Setup(co, f) => return setup(co, f.as_deref()),                          // checks run unprivileged
+  _ if !is_root() => return Err(format!("needs root: sudo ./ltrace {}",         // root guard: list and run
+   av.join(" "))), Cmd::List(pd, all) => { let (p, ps) = pick_l(pd)?;           // list needs no bpftrace
+   for n in ps.iter().filter(|n| all || is_pub(n)) {                            // public, or every probe
+    println!("usdt:/proc/{p}/exe:l:{n}"); } }                                   // emit sorted usdt specs
+  Cmd::Run(pd, nm, sec) => { let bd = rec(&nm).map_or_else(||                   // recipe name, or FILE.bt
+   if Path::new(&nm).exists() { er(fs::read_to_string(&nm), &nm) } else {       // custom .bt file on disk
+    help_all(&mut std::io::stderr());                                           // unknown: usage on stderr
     Err(format!("unknown recipe or file '{nm}'")) }, |r| Ok(r.3.into()))?;      // embedded recipe text
-  let ((bt, un), (p, _)) = (find_bt()?, pick_l(pd)?); let ps = p.to_string();   // gate tracer, then locate L
-  let pg = bd.replace("L_BIN", &format!("/proc/{p}/exe"));                      // bind deleted memfd exe
-  let dr = sec.map_or_else(String::new, |s| format!(" for {s}s"));              // optional time-box suffix
-  eprintln!("ltrace: {nm} on L {p}{dr}; Ctrl-C stops and prints");              // run banner on stderr
-  if let Some(s) = sec { a.extend(["timeout", "--preserve-status", "-s", "INT", // external SIGINT timeout box
-   &s.to_string()].map(Into::into)); }                                          // duration in seconds
-  if un { a.extend(["unshare", "--mount", "--propagation", "private"]           // private mount namespace
-   .map(Into::into)); } a.push(bt.into_os_string());                            // wraps cached AppRun only
-  a.extend(["-e", &pg, "-p", &ps].map(Into::into));                             // inline script + target PID
-  let (hd, tl) = a.split_first().expect("argv");                                // program + remaining args
-  let e = Command::new(hd).args(tl).env("APPIMAGE_EXTRACT_AND_RUN","1").exec(); // replace current process
-  Err(format!("cannot run {}: {e}", Path::new(hd).display())) } } }             // exec only returns on error
+   let ((bt, _), (p, _)) = (find_bt()?, pick_l(pd)?);                           // gate tracer, then locate L
+   let pg = bd.replace("L_BIN", &format!("/proc/{p}/exe"));                     // bind the memfd exe
+   let dr = sec.map_or_else(String::new, |s| format!(" for {s}s"));             // optional time-box suffix
+   eprintln!("ltrace: {nm} on L {p}{dr}; Ctrl-C stops and prints");             // run banner on stderr
+   let mut c = tc(&bt, sec); let e = c.args(["-e", &pg, "-p",                   // inline script + target PID,
+    &p.to_string()]).exec(); return Err(format!("cannot run {}: {e}",           // replace this process; exec
+    Path::new(c.get_program()).display())); } } Ok(ExitCode::SUCCESS) }         // returns only on error
 fn main() -> ExitCode { let av: Vec<_> = std::env::args().skip(1).collect();    // entry point: single fail
  let rf: Vec<_> = av.iter().map(String::as_str).collect();                      // borrowed slice for run
- run(&rf).map_or_else(|e| fail(&e), |()| ExitCode::SUCCESS) }                   // route Err through fail
-
-#[cfg(test)] mod tests { use super::*;                                          // pure unit tests (no root)
- #[test] fn cli_parses_commands_and_rejects_bad_pid_seconds_and_extras() {      // DESIGN s8 CLI parse tests
-  for (av, ex) in [(&[][..], Cmd::Help), (&["-V"], Cmd::Ver), (&["--version"],  // help, short/long version
-   Cmd::Ver), (&["setup"], Cmd::Setup(None)), (&["setup", "/a"], Cmd::Setup(    // online + offline setup
-   Some("/a".into()))), (&["list"], Cmd::List(None, false)), (&["42", "list",   // auto + explicit PID list
-   "all"], Cmd::List(Some(42), true)), (&["42", "evals", "10"], Cmd::Run(       // timed recipe with PID
-   Some(42), "evals".into(), Some(10)))] { assert_eq!(parse_args(av),Ok(ex)); } // every valid form parses
+ run(&rf).unwrap_or_else(|e| fail(&e)) }                                        // route Err through fail
+#[cfg(test)] mod tests { use super::*; use Cmd::*;                              // pure unit tests (no root)
+ #[test] fn cli_parses_commands_and_rejects_bad_pid_seconds_and_extras() {      // every CLI form
+  for (av, ex) in [(&[][..], Help(None)), (&["-h"], Help(None)),                // usage spellings,
+   (&["help", "evals"], Help(Some("evals".into()))), (&["--version"], Ver),     // recipe help, version
+   (&["setup"], Setup(false, None)), (&["--setup", "--check"], Setup(true,      // setup, check only
+   None)), (&["setup", "/a"], Setup(false, Some("/a".into()))), (&["list"],     // offline FILE,
+   List(None, false)), (&["42", "list", "all"], List(Some(42), true)),          // auto + PID list
+   (&["42", "evals", "10"], Run(Some(42), "evals".into(), Some(10)))]           // timed run with PID
+   { assert_eq!(parse_args(av), Ok(ex)); }                                      // each valid form
   for bd in [&["0", "list"][..], &["evals", "0"], &["evals", "5", "x"],         // PID 0, SEC 0, extra arg
-   &["setup", "a", "b"], &["42", "list", "foo"], &["42"]]                       // setup/list extra, bare PID
-   { assert!(parse_args(bd).is_err(), "{bd:?}"); } }                            // reject every bad form
- #[test] fn version_parser_enforces_minimum_gate_and_rejects_garbage() {        // DESIGN s8 parse_ver tests
-  assert!(parse_ver("bpftrace 0.20.2").unwrap() < MIN                           // 0.20.2 fails gate
-   && ["v0.23.3", "bpftrace v0.27.1-dirty", "0.23.5-1ubuntu1", "0.24"]          // valid >= 0.23.3 inputs
-    .into_iter().all(|s| parse_ver(s).unwrap() >= MIN));                        // each passes gate
-  assert!(["", "garbage", "v1", "1.x", "v.2.3", "1.2.3.4"].into_iter()          // malformed versions
-   .all(|s| parse_ver(s).is_none())); }                                         // each yields None
- #[test] fn note_walker_keeps_only_complete_l_provider_probes() {               // DESIGN s8 note walker test
+   &["setup", "a", "b"], &["setup", "--check", "/a"], &["setup", "--x"],        // bad setup forms
+   &["help", "a", "b"], &["-h", "x"], &["42", "list", "x"], &["42"]]            // bad help/list, bare PID
+   { assert!(parse_args(bd).is_err(), "{bd:?}"); } }                            // each bad form refused
+ #[test] fn version_floor_and_config_lines_are_exact() {                        // parse_ver, chk_cfg
+  assert!(parse_ver("bpftrace 0.20.2").unwrap() < mn() && ["0.23.3", "0.24.1",  // older tracers fail the gate;
+   "v0.26.1"].iter().all(|s| parse_ver(s).unwrap() < mn()) && ["v0.27.1",       // everything below the pin;
+   "bpftrace v0.27.1-dirty", "0.28", "0.27.5-1ubuntu1"].iter().all(|s|          // the pin and above pass;
+   parse_ver(s).unwrap() >= mn()) && ["", "garbage", "v1", "1.x", "v.2.3",      // malformed ones yield
+   "1.2.3.4"].iter().all(|s| parse_ver(s).is_none())                            // None
+   && chk_cfg("CONFIG_UPROBE_EVENTS=y\nCONFIG_BPF_SYSCALL=y\n").is_ok());       // options =y pass
+  for s in ["# CONFIG_UPROBE_EVENTS is not set\nCONFIG_BPF_SYSCALL=y",          // commented out,
+   "CONFIG_UPROBE_EVENTS=y\nCONFIG_BPF_SYSCALL=n",                              // =n,
+   "FOO_CONFIG_UPROBE_EVENTS=y\nCONFIG_BPF_SYSCALL=y"] {                        // or a prefix mismatch
+   assert!(chk_cfg(s).is_err(), "{s}"); } }                                     // each fails
+ #[test] fn header_parser_and_recipe_help_read_asks_read_cost() {               // parse_hdr + help_rec
+  let b = "// ASKS: q?\n// READ: r.\n// COST: c.\nusdt:x\n// ASKS: no";         // tags after code ignored
+  assert_eq!(parse_hdr(b), [Some("q?"), Some("r."), Some("c.")]);               // all three parsed
+  assert_eq!(parse_hdr("// ASKS: \n"), [None; 3]); let mut o = vec![];          // empty value is None
+  assert!(help_rec("evals", &mut o).is_ok()                                     // known recipe prints
+   && String::from_utf8_lossy(&o).lines().all(|l| l.len() <= 80)                // in 80 cols, from
+   && o.starts_with(b"evals (recipes/eval_latency.bt)\nasks: Which"));          // its .bt header
+  assert!(help_rec("nope", &mut o).unwrap_err().contains("top, evals")); }      // unknown lists names
+ #[test] fn note_walker_keeps_only_complete_l_provider_probes() {               // ELF SHT_NOTE walker
   let (mut b, mut gt) = (Vec::new(), BTreeSet::new());                          // hand-built SHT_NOTE blob
   let mut add = |pv: &[u8], pr: &[u8]| { let mut d = vec![0; 24];               // append one stapsdt note
    for s in [pv, pr] { d.extend(s); d.push(0); } let n = d.len().try_into();    // provider + probe C strings
@@ -236,15 +320,16 @@ fn main() -> ExitCode { let av: Vec<_> = std::env::args().skip(1).collect();    
   add(b"ll", b"x"); add(b"l", b"error"); add(b"l", b"eval__start");             // foreign + two valid l notes
   b.extend([8,0,0,0,40,0,0,0,3,0,0,0,b's',b't']); walk_notes(&b, &mut gt);      // truncated note + walk
   assert_eq!(gt, ["error", "eval__start"].map(str::to_owned).into()); }         // foreign + truncated dropped
- #[test] fn family_filter_accepts_all_seventeen_public_probes_only() {          // DESIGN s8 FAM check
+ #[test] fn family_filter_accepts_all_seventeen_public_probes_only() {          // FAM public filter
   let mut p = concat!("eval__start eval__done function__entry ",                // eval + function
    "function__return load__start load__done read__start read__done ",           // function + load + read
    "decode__start decode__done task__start task__done lock__wait__start ",      // decode + task + lock
    "lock__wait__done heap__grow error mark").split(' ');                        // lock + heap + error + mark
   assert!(p.clone().count()==17 && p.all(is_pub) && !is_pub("wt_rng_slice")); } // all 17 only, hide internal
- #[test] fn recipe_table_is_unique_has_l_bin_and_fits_fifty_chars() {           // DESIGN s8 table invariants
+ #[test] fn recipe_table_is_unique_with_headers_and_fits_sixty_chars() {        // REC + pin invariants
   let mut ns = BTreeSet::new(); assert!(pin("sha256").len() == 64               // unique set + hex sha256 pin
-   && pin("version").starts_with('v') && pin("url").starts_with("https://"));   // verify version + url pin keys
-  for &(n, p, d, bd) in REC { assert!(ns.insert(n) && bd.contains("L_BIN")      // unique name + L_BIN token
-   && d.len() <= 50 && p.strip_prefix("recipes/")                               // <= 50 desc + recipes/
-    .and_then(|s| s.strip_suffix(".bt")).is_some(), "{n}"); } } }               // valid recipes/*.bt path
+   && pin("version").starts_with('v') && pin("url").starts_with("https://"));   // version + url pin keys
+  for &(n, _, d, bd) in REC { assert!(ns.insert(n) && bd.contains("L_BIN")      // unique name + L_BIN token
+   && d.len() <= 60 && bd.lines().zip(["// ASKS: ", "// READ: ", "// COST: "])  // desc fits help; tags
+   .all(|(l, t)| l.starts_with(t) && l.len() <= 72) && parse_hdr(bd).iter()     // open the .bt, <= 72
+   .all(Option::is_some), "{n}"); } assert!(rec("workload").is_some()); } }     // non-empty; stem alias

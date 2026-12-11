@@ -1,16 +1,291 @@
-// files.bt: how long L spends in \l (load-start/done, by the file loaded, the q.q a session looks for at
-// start included) and reading files and columns (read-start/done, by path).  Loads nest (a script that
-// loads a script), so both pairs are kept per thread AND depth: the outer load's time includes the inner's.
-// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
-//   sed "s|L_BIN|/proc/PID/exe|g" files.bt > /tmp/io.bt && sudo bpftrace /tmp/io.bt -p PID
-usdt:L_BIN:l:load__start { $d = @ld[tid] + 1; @ld[tid] = $d; @l0[tid, $d] = nsecs; @lp[tid, $d] = str(arg0); }
+// ASKS: Where do \l loads and file or column reads spend their time?
+// READ: LOAD line: depth, incl and self ms, path; READ line over 5ms.
+// COST: Low: fires only on \l and first column open; safe on prod.
+// files.bt — Where do \l loads and file/column reads spend their time?
+//
+// Answers: Which scripts or database directories make startup or \l slow
+//   (separating inclusive time from self time for nested \l calls), and which
+//   column or file opens/reads take the most time and which eval asked for them?
+// Output:  Silent when no loads or reads occur (columns already open/mapped do
+//   not re-fire read). Prints a live LOAD line on every \l completion with depth,
+//   incl ms and self ms, a live READ line for slow opens (> 5 ms), and a 1-line
+//   read summary every 5s of read activity. On Ctrl-C, prints Top 10 loads (by
+//   self time), read latency percentiles, and Top 15 read paths (by total time).
+//   Note: for mmap'd columns, read measures open/map time, not disk page faults.
+// Cost:    LOW — load__* and read__* fire only on \l and first column open;
+//   safe to leave running in production.
+// Tune:    Edit `5000` (5 ms slow-read threshold in us) or `interval:s:5` below.
+// Run:     sudo ./ltrace [PID] files [SECONDS]
+
+config = {
+  max_strlen = 192;
+  on_stack_limit = 16;
+}
+
+BEGIN
+{
+  @bl[0]  = "<1us";   @bl[1]  = "<=2us";  @bl[2]  = "<=5us";  @bl[3]  = "<=10us";
+  @bl[4]  = "<=20us"; @bl[5]  = "<=50us"; @bl[6]  = "<=100us"; @bl[7] = "<=200us";
+  @bl[8]  = "<=500us"; @bl[9] = "<=1ms";  @bl[10] = "<=2ms";  @bl[11] = "<=5ms";
+  @bl[12] = "<=10ms"; @bl[13] = "<=20ms"; @bl[14] = "<=50ms"; @bl[15] = "<=100ms";
+  @bl[16] = "<=200ms"; @bl[17] = "<=500ms"; @bl[18] = "<=1s"; @bl[19] = "<=2s";
+  @bl[20] = "<=5s";   @bl[21] = ">5s";
+  @pq = "(startup)";
+  @p_rd_n = (uint64)0; @p_rd_us = (uint64)0;
+  @iv_rmax_us = (uint64)0; @ses_rmax_us = (uint64)0;
+  @iv_rmax_p = "";
+  // Seed every per-CPU key that interval/END read (zero contribution), so no
+  // read ever misses a key.
+  for ($i : 0..22) { @rbkt[$i] = sum((uint64)0); }
+  @ld_tot_n = sum((uint64)0); @ld_tot_self = sum((uint64)0);
+  @rd_tot_n = sum((uint64)0); @rd_tot_us = sum((uint64)0);
+}
+
+usdt:L_BIN:l:eval__start
+{
+  $d = @ed[tid] + 1;
+  @ed[tid] = $d;
+  $p = arg2 & 0x3ffffffffffffff;
+  if (arg1 == 5) {
+    @et[tid, $d] = ".z.ts";
+  } else if (arg2 != 0 && (arg2 >> 58) == 0) {
+    $kt = *(int16*)($p - 28);
+    if ($kt == 10) {
+      $n = *(int64*)($p - 24);
+      if ($n > 80) { $n = 80; }
+      if ($n < 0) { $n = 0; }
+      @et[tid, $d] = str($p, $n + 1);
+    } else if ($kt == 0 && *(int64*)($p - 24) > 0) {
+      $e0 = *(uint64*)$p;
+      $ep = (int64)($e0 & 0x3ffffffffffffff);
+      if ($e0 != 0 && ($e0 >> 58) == 0 && *(int16*)($ep - 28) == 10) {
+        $n = *(int64*)($ep - 24);
+        if ($n > 80) { $n = 80; }
+        if ($n < 0) { $n = 0; }
+        @et[tid, $d] = str($ep, $n + 1);
+      } else {
+        @et[tid, $d] = "(ipc list)";
+      }
+    } else {
+      @et[tid, $d] = "(non-text)";
+    }
+  } else {
+    @et[tid, $d] = "(atom)";
+  }
+  if (tid == pid) { @pq = @et[tid, $d]; }
+}
+
+usdt:L_BIN:l:eval__done
+/@ed[tid] > 0/
+{
+  $d = @ed[tid];
+  $x = delete(@et, (tid, $d));
+  $d = $d - 1;
+  @ed[tid] = $d;
+  if (tid == pid) { @pq = $d > 0 ? @et[tid, $d] : "(no eval)"; }
+}
+
+usdt:L_BIN:l:load__start
+{
+  $d = @ld[tid] + 1;
+  @ld[tid] = $d;
+  @lt0[tid, $d] = nsecs;
+  @lch[tid, $d] = 0;
+  @lp[tid, $d] = str(arg0);
+}
+
 usdt:L_BIN:l:load__done
 /@ld[tid] > 0/
-{ $d = @ld[tid]; @load_us[@lp[tid, $d]] = sum((uint64)((int64)nsecs - (int64)@l0[tid, $d]) / 1000);
-  $x = delete(@l0, (tid, $d)); $x = delete(@lp, (tid, $d)); @ld[tid] = $d - 1; }
-usdt:L_BIN:l:read__start { $d = @rd[tid] + 1; @rd[tid] = $d; @r0[tid, $d] = nsecs; @rp[tid, $d] = str(arg0); }
+{
+  $d = @ld[tid];
+  $in = (int64)nsecs - (int64)@lt0[tid, $d];
+  if ($in < 0) { $in = 0; }
+  $sf = $in - @lch[tid, $d];
+  if ($sf < 0) { $sf = 0; }
+  $in_us = (uint64)$in / 1000;
+  $sf_us = (uint64)$sf / 1000;
+  $path = @lp[tid, $d];
+
+  printf("%s  LOAD  d%d  %6d.%dms (self %6d.%dms)  %s\n",
+         strftime("%H:%M:%S", nsecs), $d,
+         $in_us / 1000, ($in_us % 1000) / 100,
+         $sf_us / 1000, ($sf_us % 1000) / 100, $path);
+
+  @ld_tot_n = sum((uint64)1);
+  @ld_tot_self = sum($sf_us);
+  @ld_n[$path] = count();
+  @ld_self[$path] = sum($sf_us);
+  @ld_incl[$path] = sum($in_us);
+  if ($in_us > @ld_max[$path]) { @ld_max[$path] = $in_us; }
+
+  if ($d > 1) { @lch[tid, $d - 1] = @lch[tid, $d - 1] + $in; }
+  $x = delete(@lt0, (tid, $d));
+  $x = delete(@lch, (tid, $d));
+  $x = delete(@lp, (tid, $d));
+  @ld[tid] = $d - 1;
+}
+
+usdt:L_BIN:l:read__start
+{
+  $d = @rd[tid] + 1;
+  @rd[tid] = $d;
+  @rt0[tid, $d] = nsecs;
+  @rp[tid, $d] = str(arg0);
+}
+
 usdt:L_BIN:l:read__done
 /@rd[tid] > 0/
-{ $d = @rd[tid]; @reads[@rp[tid, $d]] = count(); @read_us[@rp[tid, $d]] = sum((uint64)((int64)nsecs - (int64)@r0[tid, $d]) / 1000);
-  $x = delete(@r0, (tid, $d)); $x = delete(@rp, (tid, $d)); @rd[tid] = $d - 1; }
-END { clear(@ld); clear(@l0); clear(@lp); clear(@rd); clear(@r0); clear(@rp); }
+{
+  $d = @rd[tid];
+  $ns = (int64)nsecs - (int64)@rt0[tid, $d];
+  if ($ns < 0) { $ns = 0; }
+  $us = (uint64)$ns / 1000;
+  $path = @rp[tid, $d];
+
+  $b = 0;
+
+  if ($us < 2000) {
+    if ($us < 50) {
+      $b = $us < 5 ? ($us < 1 ? 0 : ($us < 2 ? 1 : 2)) : ($us < 10 ? 3 : ($us < 20 ? 4 : 5));
+    } else {
+      $b = $us < 500 ? ($us < 100 ? 6 : ($us < 200 ? 7 : 8)) : ($us < 1000 ? 9 : 10);
+    }
+  } else {
+    if ($us < 100000) {
+      $b = $us < 20000 ? ($us < 5000 ? 11 : ($us < 10000 ? 12 : 13)) : ($us < 50000 ? 14 : 15);
+    } else {
+      $b = $us < 1000000 ? ($us < 200000 ? 16 : ($us < 500000 ? 17 : 18)) : ($us < 2000000 ? 19 : ($us < 5000000 ? 20 : 21));
+    }
+  }
+  @rbkt[$b] = sum((uint64)1);
+  @rd_tot_n = sum((uint64)1);
+  @rd_tot_us = sum($us);
+  @rd_n[$path] = count();
+  @rd_us[$path] = sum($us);
+  if ($us > @rd_max[$path]) { @rd_max[$path] = $us; }
+
+  if ($us >= @iv_rmax_us) { @iv_rmax_us = $us; @iv_rmax_p = $path; }
+  if ($us > @ses_rmax_us) { @ses_rmax_us = $us; }
+
+  // Slow read alert threshold: 5000 us (5 ms)
+  if ($us > 5000) {
+    $q = @ed[tid] > 0 ? @et[tid, @ed[tid]] : (tid == pid ? "(startup)" : @pq);
+    printf("%s  READ  %6d.%dms  %s  for: %s\n",
+           strftime("%H:%M:%S", nsecs), $us / 1000, ($us % 1000) / 100, $path, $q);
+  }
+
+  $x = delete(@rt0, (tid, $d));
+  $x = delete(@rp, (tid, $d));
+  @rd[tid] = $d - 1;
+}
+
+interval:s:5
+{
+  $cn = (int64)@rd_tot_n;  $pn = (int64)@p_rd_n;
+  $dn = $cn > $pn ? (uint64)($cn - $pn) : (uint64)0;   @p_rd_n = (uint64)$cn;
+  $cu = (int64)@rd_tot_us; $pu = (int64)@p_rd_us;
+  $du = $cu > $pu ? (uint64)($cu - $pu) : (uint64)0;   @p_rd_us = (uint64)$cu;
+  if ($dn > 0) {
+    $r10 = ($dn * 10) / 5;
+    $mx = @iv_rmax_us;
+    printf("%s  reads %d (%d.%d/s)  total %d.%dms  max %d.%dms  slowest: %s\n",
+           strftime("%H:%M:%S", nsecs), $dn, $r10 / 10, $r10 % 10,
+           $du / 1000, ($du % 1000) / 100, $mx / 1000, ($mx % 1000) / 100, @iv_rmax_p);
+    @iv_rmax_us = (uint64)0;
+  }
+}
+
+END
+{
+  $el_ms = elapsed / 1000000;
+  if ($el_ms == 0) { $el_ms = 1; }
+  $ln = (uint64)@ld_tot_n;
+  $rn = (uint64)@rd_tot_n;
+
+  // Idle session (no load or read seen): print nothing at all.
+  if ($ln > 0 || $rn > 0) {
+    printf("\n== Loads & file/column reads (%d.%ds) ==================================\n",
+           $el_ms / 1000, ($el_ms % 1000) / 100);
+    if ($ln > 0) {
+      $ls = (uint64)@ld_tot_self;
+      printf("Loads: %d completed  total self time: %d.%dms\n",
+             $ln, $ls / 1000, ($ls % 1000) / 100);
+      printf("   #  LOADS   SELF MS   INCL MS    MAX MS  PATH\n");
+      for ($rank : 0..10) {
+        $best = (uint64)0;
+        $found = 0;
+        for ($kv : @ld_self) {
+          if ($found == 0 || $kv.1 > $best) {
+            $best = (uint64)$kv.1;
+            @top_p = $kv.0;
+            $found = 1;
+          }
+        }
+        if ($found) {
+          $p = @top_p;
+          $in = (uint64)@ld_incl[$p];
+          $mx = @ld_max[$p];
+          printf("  %2d  %5d  %6d.%d  %6d.%d  %6d.%d  %s\n",
+                 $rank + 1, (uint64)@ld_n[$p], $best / 1000, ($best % 1000) / 100,
+                 $in / 1000, ($in % 1000) / 100,
+                 $mx / 1000, ($mx % 1000) / 100, $p);
+          $x = delete(@ld_self, $p);
+        }
+      }
+      printf("\n");
+    }
+
+    if ($rn > 0) {
+      $sn = (uint64)0;
+      for ($i : 0..22) { $sn += (uint64)@rbkt[$i]; }
+      $t50 = ($sn + 1) / 2;
+      $t95 = ($sn * 95 + 99) / 100;
+      $t99 = ($sn * 99 + 99) / 100;
+      $cum = (uint64)0;
+      $b50 = 21; $b95 = 21; $b99 = 21;
+      $g50 = 0;  $g95 = 0;  $g99 = 0;
+      for ($i : 0..22) {
+        $cum += (uint64)@rbkt[$i];
+        if (!$g50 && $cum >= $t50) { $b50 = $i; $g50 = 1; }
+        if (!$g95 && $cum >= $t95) { $b95 = $i; $g95 = 1; }
+        if (!$g99 && $cum >= $t99) { $b99 = $i; $g99 = 1; }
+      }
+      $ru = (uint64)@rd_tot_us;
+      printf("File/column reads: %d  total %d.%dms  p50 %s  p95 %s  p99 %s  max %d.%dms\n",
+             $rn, $ru / 1000, ($ru % 1000) / 100,
+             @bl[$b50], @bl[$b95], @bl[$b99],
+             @ses_rmax_us / 1000, (@ses_rmax_us % 1000) / 100);
+      printf("   #  READS  TOTAL MS    AVG US    MAX MS  PATH\n");
+      for ($rank : 0..15) {
+        $best = (uint64)0;
+        $found = 0;
+        for ($kv : @rd_us) {
+          if ($found == 0 || $kv.1 > $best) {
+            $best = (uint64)$kv.1;
+            @top_p = $kv.0;
+            $found = 1;
+          }
+        }
+        if ($found) {
+          $p = @top_p;
+          $rc = (uint64)@rd_n[$p];
+          $mx = @rd_max[$p];
+          $avg = $rc > 0 ? $best / $rc : (uint64)0;
+          printf("  %2d  %5d  %7d.%d  %8d  %6d.%d  %s\n",
+                 $rank + 1, $rc, $best / 1000, ($best % 1000) / 100,
+                 $avg, $mx / 1000, ($mx % 1000) / 100, $p);
+          $x = delete(@rd_us, $p);
+        }
+      }
+      printf("\nNote: mapped-column reads time open/map only; later disk page faults appear in evals.\n");
+    }
+  }
+
+  clear(@bl); clear(@ed); clear(@et); clear(@pq);
+  clear(@ld); clear(@lt0); clear(@lch); clear(@lp);
+  clear(@ld_tot_n); clear(@ld_tot_self); clear(@ld_n); clear(@ld_self); clear(@ld_incl); clear(@ld_max);
+  clear(@rd); clear(@rt0); clear(@rp); clear(@rbkt);
+  clear(@rd_tot_n); clear(@rd_tot_us); clear(@rd_n); clear(@rd_us); clear(@rd_max);
+  clear(@p_rd_n); clear(@p_rd_us); clear(@iv_rmax_us); clear(@ses_rmax_us); clear(@iv_rmax_p);
+  clear(@top_p);
+}

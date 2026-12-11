@@ -1,35 +1,214 @@
-// heap.bt: when and by how much L's heap grows, the running total, the thread, and the q function that grew
-// it: your function (L's own q.k functions, shown as k){...}, are skipped to their caller; "top level" for a
-// line outside any of yours), with the innermost function beside it.  heap-grow (bytes, total, kind):
-// kind 0 is a chunk L takes from the system for its small-block heap, kind 1 a large block mapped, or
-// regrown, on its own.  total is the heap's size as read at the event: two threads growing at once can
-// both report the later total.  The frame stack is per thread and paired on return, so a growth is never
-// charged to a function that has already returned.  A growth on a pool worker is charged to the function
-// that worker runs ("top level" when it runs none of yours).  Attach before the work starts: a call
-// already running when the tracer attaches is not on the stack.
-// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
-//   sed "s|L_BIN|/proc/PID/exe|g" heap.bt > /tmp/h.bt && sudo bpftrace /tmp/h.bt -p PID
+// ASKS: Is memory growing, how fast, and which fn or eval grows it?
+// READ: GROW line per growth: +MB, small/large, heap total, fn [eval].
+// COST: Moderate-high: function__* names the fn; time-box on busy L.
+// heap.bt — Is memory growing, how fast, and who is growing it?
+//
+// Answers: When L takes more memory from the OS, is it small-block chunks or
+//   large blocks (>2 MB), how big is the heap now, and which user function or
+//   top-level evaluation caused the growth?
+// Output:  Silent when heap is steady (reusing freed blocks fires nothing).
+//   Prints a live line per growth event (the first 20 per 5 s, then a count) with delta in MB/KB, small/large,
+//   current heap total in MB, main/worker thread, user function, and eval text.
+//   On Ctrl-C, prints total growth, rate, and Top 10 growing functions/evals.
+//   Note: heap total is memory held from OS, not RSS; .Q.gc[] frees are not probed.
+//   The function named is the one whose allocation reached the OS: with a
+//   retained list grown elsewhere, a neighbour that finds the block cache empty
+//   is named instead.
+// Cost:    MODERATE-HIGH — heap__grow itself is rare, but function__* is attached
+//   to attribute growth to your q lambda. Time-box on function-heavy servers, or
+//   copy and remove function__* to attribute by eval text only at near-zero cost.
+// Run:     sudo ./ltrace [PID] heap [SECONDS]
+
+config = {
+  max_strlen = 96;
+  on_stack_limit = 16;
+}
+
+BEGIN
+{
+  @pq = "(startup)";
+  @pu = "top level";
+  @p_has_uf = 0;
+  @last_tot = (uint64)0;
+  // Seed the per-CPU totals END reads (zero contribution), so no read ever
+  // misses a key (e.g. @tot_k1 when only small chunks grew).
+  @tot_n = sum((uint64)0);  @tot_b = sum((uint64)0);
+  @tot_k0 = sum((uint64)0); @tot_k1 = sum((uint64)0);
+}
+
+usdt:L_BIN:l:eval__start
+{
+  $d = @ed[tid] + 1;
+  @ed[tid] = $d;
+  $p = arg2 & 0x3ffffffffffffff;
+  if (arg1 == 5) {
+    @et[tid, $d] = ".z.ts";
+  } else if (arg2 != 0 && (arg2 >> 58) == 0) {
+    $kt = *(int16*)($p - 28);
+    if ($kt == 10) {
+      $n = *(int64*)($p - 24);
+      if ($n > 72) { $n = 72; }
+      if ($n < 0) { $n = 0; }
+      @et[tid, $d] = str($p, $n + 1);
+    } else if ($kt == 0 && *(int64*)($p - 24) > 0) {
+      $e0 = *(uint64*)$p;
+      $ep = (int64)($e0 & 0x3ffffffffffffff);
+      if ($e0 != 0 && ($e0 >> 58) == 0 && *(int16*)($ep - 28) == 10) {
+        $n = *(int64*)($ep - 24);
+        if ($n > 72) { $n = 72; }
+        if ($n < 0) { $n = 0; }
+        @et[tid, $d] = str($ep, $n + 1);
+      } else {
+        @et[tid, $d] = "(ipc list)";
+      }
+    } else {
+      @et[tid, $d] = "(non-text)";
+    }
+  } else {
+    @et[tid, $d] = "(atom)";
+  }
+  if (tid == pid) { @pq = @et[tid, $d]; }
+}
+
+usdt:L_BIN:l:eval__done
+/@ed[tid] > 0/
+{
+  $d = @ed[tid];
+  $x = delete(@et, (tid, $d));
+  $d = $d - 1;
+  @ed[tid] = $d;
+  if (tid == pid) { @pq = $d > 0 ? @et[tid, $d] : "(no eval)"; }
+}
+
 usdt:L_BIN:l:function__entry
 {
-  $d = @fd[tid] + 1; @fd[tid] = $d;
-  $p = (int64)(*(uint64*)arg0 & 0x3ffffffffffffff); $n = *(int64*)($p - 24);
+  $d = @fd[tid] + 1;
+  @fd[tid] = $d;
+  $p = (int64)(*(uint64*)arg0 & 0x3ffffffffffffff);
+  $n = *(int64*)($p - 24);
   if ($n > 0 && $n < 4096) {
-    $t = (int64)(*(uint64*)($p + 8 * ($n - 1)) & 0x3ffffffffffffff); $k = *(int64*)($t - 24);
-    if ($k > 60) { $k = 60; } if ($k < 0) { $k = 0; } @fn[tid, $d] = str($t, $k + 1);
-  } else { @fn[tid, $d] = "?"; }
-  // the user function: this one, unless it is L's own (q.k, shown as k){...}): then its caller's
-  if (strncmp(@fn[tid, $d], "k)", 2) == 0) { @uf[tid, $d] = $d > 1 ? @uf[tid, $d - 1] : "top level"; }
-  else { @uf[tid, $d] = @fn[tid, $d]; }
+    $t = (int64)(*(uint64*)($p + 8 * ($n - 1)) & 0x3ffffffffffffff);
+    $k = *(int64*)($t - 24);
+    if ($k > 56) { $k = 56; }
+    if ($k < 0) { $k = 0; }
+    @fn[tid, $d] = str($t, $k + 1);
+  } else {
+    @fn[tid, $d] = "?";
+  }
+  if (strncmp(@fn[tid, $d], "k)", 2) == 0) {
+    @uf[tid, $d] = $d > 1 ? @uf[tid, $d - 1] : "top level";
+    @has_uf[tid, $d] = $d > 1 ? @has_uf[tid, $d - 1] : 0;
+  } else {
+    @uf[tid, $d] = @fn[tid, $d];
+    @has_uf[tid, $d] = 1;
+  }
+  if (tid == pid) { @pu = @uf[tid, $d]; @p_has_uf = @has_uf[tid, $d]; }
 }
+
 usdt:L_BIN:l:function__return
 /@fd[tid] > 0/
-{ $d = @fd[tid]; $x = delete(@fn, (tid, $d)); $x = delete(@uf, (tid, $d)); @fd[tid] = $d - 1; }
+{
+  $d = @fd[tid];
+  $x = delete(@fn, (tid, $d));
+  $x = delete(@uf, (tid, $d));
+  $x = delete(@has_uf, (tid, $d));
+  $d = $d - 1;
+  @fd[tid] = $d;
+  if (tid == pid) {
+    @pu = $d > 0 ? @uf[tid, $d] : "top level";
+    @p_has_uf = $d > 0 ? @has_uf[tid, $d] : 0;
+  }
+}
+
 usdt:L_BIN:l:heap__grow
 {
-  $u = @fd[tid] > 0 ? @uf[tid, @fd[tid]] : "top level";
-  $i = @fd[tid] > 0 ? @fn[tid, @fd[tid]] : "top level";
-  printf("%6d ms  %-6s  kind %d  +%10d B  total %12d B  in %s  (innermost %s)\n", elapsed / 1000000,
-         tid == pid ? "main" : "worker", arg2, arg0, arg1, $u, $i);
-  @grown_by_fn[$u] = sum(arg0);
+  $b = (uint64)arg0;
+  $tot = (uint64)arg1;
+  $main = tid == pid;
+  $has_u = @fd[tid] > 0 ? @has_uf[tid, @fd[tid]] : ($main ? 0 : @p_has_uf);
+  $u = @fd[tid] > 0 ? @uf[tid, @fd[tid]] : ($main ? "top level" : @pu);
+  $q = @ed[tid] > 0 ? @et[tid, @ed[tid]] : ($main ? "(startup)" : @pq);
+  $who = $has_u ? $u : $q;
+
+  @gl = @gl + 1;   // at most 20 GROW lines per 5 s; the rest are counted
+  if (@gl > 20) {
+  } else if ($b >= 1048576) {
+    printf("%s  GROW  +%4d.%dMB  %-5s  heap %5d.%dMB  %-6s  in %s  [%s]\n",
+           strftime("%H:%M:%S", nsecs),
+           $b / 1048576, (($b % 1048576) * 10) / 1048576,
+           arg2 == 0 ? "small" : "large",
+           $tot / 1048576, (($tot % 1048576) * 10) / 1048576,
+           $main ? "main" : "worker", $u, $q);
+  } else {
+    printf("%s  GROW  +%5dKB  %-5s  heap %5d.%dMB  %-6s  in %s  [%s]\n",
+           strftime("%H:%M:%S", nsecs),
+           $b / 1024, arg2 == 0 ? "small" : "large",
+           $tot / 1048576, (($tot % 1048576) * 10) / 1048576,
+           $main ? "main" : "worker", $u, $q);
+  }
+
+  @tot_n = sum((uint64)1);
+  @tot_b = sum($b);
+  // Both @src_k0/@src_k1 keys get written (one with a zero contribution) so
+  // END's per-source reads of either always find the key.
+  if (arg2 == 0) { @tot_k0 = sum((uint64)1); @src_k0[$who] = sum((uint64)1); @src_k1[$who] = sum((uint64)0); }
+  else           { @tot_k1 = sum((uint64)1); @src_k1[$who] = sum((uint64)1); @src_k0[$who] = sum((uint64)0); }
+  @last_tot = $tot;
+  @src_n[$who] = count();
+  @src_b[$who] = sum($b);
 }
-END { clear(@fd); clear(@fn); clear(@uf); }
+
+interval:s:5
+{
+  if (@gl > 20) {
+    printf("%s  (+%d more GROW lines in these 5s; see the summary)\n",
+           strftime("%H:%M:%S", nsecs), @gl - 20);
+  }
+  @gl = 0;
+}
+
+END
+{
+  $el_ms = elapsed / 1000000;
+  if ($el_ms == 0) { $el_ms = 1; }
+  $tn = (uint64)@tot_n;
+  $tb = (uint64)@tot_b;
+
+  // Idle session (no heap growth seen): print nothing at all.
+  if ($tn > 0) {
+    printf("\n== Heap growth (%d.%ds) ================================================\n",
+           $el_ms / 1000, ($el_ms % 1000) / 100);
+    $kb_s = (($tb / 1024) * 1000) / $el_ms;
+    printf("Grown: +%d.%dMB across %d events (%d small chunks, %d large blocks)  rate: %d.%dMB/s\n",
+           $tb / 1048576, (($tb % 1048576) * 10) / 1048576,
+           $tn, (uint64)@tot_k0, (uint64)@tot_k1, $kb_s / 1024, (($kb_s % 1024) * 10) / 1024);
+    printf("Latest heap held from OS: %d.%dMB (not RSS; .Q.gc[] frees are not probed)\n\n",
+           @last_tot / 1048576, ((@last_tot % 1048576) * 10) / 1048576);
+    printf("   #  EVENTS  GROWN MB  SHARE  SMALL  LARGE  FUNCTION / EVAL\n");
+
+    for ($rank : 0..10) {
+      $best = (uint64)0;
+      $found = 0;
+      for ($kv : @src_b) {
+        if ($found == 0 || $kv.1 > $best) {
+          $best = (uint64)$kv.1;
+          @top_s = $kv.0;
+          $found = 1;
+        }
+      }
+      if ($found) {
+        $s = @top_s;
+        $pct10 = $tb > 0 ? ($best * 1000) / $tb : (uint64)0;
+        printf("  %2d  %6d  %6d.%d  %3d.%d%%  %5d  %5d  %s\n",
+               $rank + 1, (uint64)@src_n[$s], $best / 1048576, (($best % 1048576) * 10) / 1048576,
+               $pct10 / 10, $pct10 % 10, (uint64)@src_k0[$s], (uint64)@src_k1[$s], $s);
+        $x = delete(@src_b, $s);
+      }
+    }
+  }
+
+  clear(@ed); clear(@et); clear(@pq); clear(@fd); clear(@fn); clear(@uf);
+  clear(@gl); clear(@has_uf); clear(@pu); clear(@p_has_uf); clear(@tot_n); clear(@tot_b); clear(@tot_k0);
+  clear(@tot_k1); clear(@last_tot); clear(@src_n); clear(@src_b);
+  clear(@src_k0); clear(@src_k1); clear(@top_s);
+}

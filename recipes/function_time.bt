@@ -1,28 +1,284 @@
-// function_time.bt: which q functions run, how often, and for how long: inclusive time (the call and
-// everything it called) and exclusive time (the call alone), by the function's text.  Functions shown as
-// k){...} are L's own, from q.k.  High rate: every call fires.  On a busy server time-box it from outside
-// (sudo timeout -s INT 10 bpftrace ...).  function-entry's arg0 is the address of the call's argument array; its
-// first element is the function, whose last element is its text.  An each/over/scan over a typed vector
-// fires one pair for the whole run (in peach, one per pool chunk) and its return carries no result (0).
-// Frames are kept per thread and popped on return; a call already running when the tracer attaches has no
-// entry, so its return is ignored (it would pop nothing).
-// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
-//   sed "s|L_BIN|/proc/PID/exe|g" function_time.bt > /tmp/f.bt && sudo bpftrace /tmp/f.bt -p PID
+// ASKS: Which q functions eat the time, and which ones spike?
+// READ: Ctrl-C: your fns by self ms, spikiest by max ms, then k) ones.
+// COST: High: every q lambda call; time-box on busy L, e.g. calls 10.
+// function_time.bt — Which q functions eat the time, and which ones spike? (recipe: calls)
+//
+// Answers: Where does q-level CPU/wall time go (self vs inclusive), how often
+//   is each lambda called, and which functions have bad single-call max latency?
+//   Merges the old `calls` and `slow` recipes into one profile.
+// Output:  Silent when idle. Prints a 1-line heartbeat every 5s of activity.
+//   On Ctrl-C, prints overall call latency percentiles, Top 15 YOUR q functions
+//   by self (exclusive) time, Top 5 spikiest user functions by max single-call
+//   latency, and Top 5 L internal k){...} functions separately so q.k does not
+//   bury your code.
+//   Note: each/over/scan over a typed vector fires one pair for the whole run
+//   (in peach, one per chunk); vectorised primitives (+, sum) are not lambdas.
+// Cost:    HIGH — fires on every q lambda entry/return. Time-box on busy servers
+//   (e.g. `sudo ./ltrace calls 10`). On large codebases raise BPFTRACE_MAX_MAP_KEYS.
+// Run:     sudo ./ltrace [PID] calls [SECONDS]
+
+// max_strlen 64: function names are captured as str($t, $k + 1) with $k <= 60.
+config = {
+  max_strlen = 64;
+  on_stack_limit = 16;
+}
+
+BEGIN
+{
+  @bl[0]  = "<1us";   @bl[1]  = "<=2us";  @bl[2]  = "<=5us";  @bl[3]  = "<=10us";
+  @bl[4]  = "<=20us"; @bl[5]  = "<=50us"; @bl[6]  = "<=100us"; @bl[7] = "<=200us";
+  @bl[8]  = "<=500us"; @bl[9] = "<=1ms";  @bl[10] = "<=2ms";  @bl[11] = "<=5ms";
+  @bl[12] = "<=10ms"; @bl[13] = "<=20ms"; @bl[14] = "<=50ms"; @bl[15] = "<=100ms";
+  @bl[16] = "<=200ms"; @bl[17] = "<=500ms"; @bl[18] = "<=1s"; @bl[19] = "<=2s";
+  @bl[20] = "<=5s";   @bl[21] = ">5s";
+  @p_all_c = (uint64)0; @p_all_ex = (uint64)0;
+  @iv_max_us = (uint64)0; @ses_max_us = (uint64)0;
+  @iv_max_fn = "";
+  // Seed every per-CPU key that interval/END read (zero contribution), so no
+  // read ever misses a key (e.g. @k_tot_* when only user functions ran).
+  for ($i : 0..22) { @fbkt[$i] = sum((uint64)0); }
+  @all_c = sum((uint64)0);   @all_ex = sum((uint64)0);
+  @u_tot_c = sum((uint64)0); @u_tot_ex = sum((uint64)0);
+  @k_tot_c = sum((uint64)0); @k_tot_ex = sum((uint64)0);
+}
+
 usdt:L_BIN:l:function__entry
 {
-  $d = @fd[tid] + 1; @fd[tid] = $d; @t0[tid, $d] = nsecs; @ch[tid, $d] = 0;
-  $p = (int64)(*(uint64*)arg0 & 0x3ffffffffffffff); $n = *(int64*)($p - 24);
+  $d = @fd[tid] + 1;
+  @fd[tid] = $d;
+  @ft0[tid, $d] = nsecs;
+  @fch[tid, $d] = 0;
+  $p = (int64)(*(uint64*)arg0 & 0x3ffffffffffffff);
+  $n = *(int64*)($p - 24);
   if ($n > 0 && $n < 4096) {
-    $t = (int64)(*(uint64*)($p + 8 * ($n - 1)) & 0x3ffffffffffffff); $k = *(int64*)($t - 24);
-    if ($k > 60) { $k = 60; } if ($k < 0) { $k = 0; } @fn[tid, $d] = str($t, $k + 1);
-  } else { @fn[tid, $d] = "?"; }
+    $t = (int64)(*(uint64*)($p + 8 * ($n - 1)) & 0x3ffffffffffffff);
+    $k = *(int64*)($t - 24);
+    if ($k > 60) { $k = 60; }
+    if ($k < 0) { $k = 0; }
+    @fn[tid, $d] = str($t, $k + 1);
+  } else {
+    @fn[tid, $d] = "?";
+  }
+  @fk[tid, $d] = strncmp(@fn[tid, $d], "k)", 2) == 0 ? 1 : 0;
 }
+
 usdt:L_BIN:l:function__return
 /@fd[tid] > 0/
 {
-  $d = @fd[tid]; $in = (int64)nsecs - (int64)@t0[tid, $d]; $f = @fn[tid, $d];
-  @calls[$f] = count(); @incl_us[$f] = sum((uint64)$in / 1000); @excl_us[$f] = sum((uint64)($in - @ch[tid, $d]) / 1000);
-  if ($d > 1) { @ch[tid, $d - 1] = @ch[tid, $d - 1] + $in; }
-  $x = delete(@fn, (tid, $d)); $x = delete(@t0, (tid, $d)); $x = delete(@ch, (tid, $d)); @fd[tid] = $d - 1;
+  $d = @fd[tid];
+  $in = (int64)nsecs - (int64)@ft0[tid, $d];
+  if ($in < 0) { $in = 0; }
+  $ex = $in - @fch[tid, $d];
+  if ($ex < 0) { $ex = 0; }
+  $in_us = (uint64)$in / 1000;
+  $ex_us = (uint64)$ex / 1000;
+  $f = @fn[tid, $d];
+  $is_k = @fk[tid, $d];
+
+  $b = 0;
+
+  if ($in_us < 2000) {
+    if ($in_us < 50) {
+      $b = $in_us < 5 ? ($in_us < 1 ? 0 : ($in_us < 2 ? 1 : 2)) : ($in_us < 10 ? 3 : ($in_us < 20 ? 4 : 5));
+    } else {
+      $b = $in_us < 500 ? ($in_us < 100 ? 6 : ($in_us < 200 ? 7 : 8)) : ($in_us < 1000 ? 9 : 10);
+    }
+  } else {
+    if ($in_us < 100000) {
+      $b = $in_us < 20000 ? ($in_us < 5000 ? 11 : ($in_us < 10000 ? 12 : 13)) : ($in_us < 50000 ? 14 : 15);
+    } else {
+      $b = $in_us < 1000000 ? ($in_us < 200000 ? 16 : ($in_us < 500000 ? 17 : 18)) : ($in_us < 2000000 ? 19 : ($in_us < 5000000 ? 20 : 21));
+    }
+  }
+  @fbkt[$b] = sum((uint64)1);
+  @all_c = sum((uint64)1);
+  @all_ex = sum($ex_us);
+
+  if ($in_us >= @iv_max_us) { @iv_max_us = $in_us; @iv_max_fn = $f; }
+  if ($in_us > @ses_max_us) { @ses_max_us = $in_us; }
+
+  if ($is_k) {
+    @k_tot_c = sum((uint64)1);
+    @k_tot_ex = sum($ex_us);
+    @k_c[$f] = count();
+    @k_ex[$f] = sum($ex_us);
+    @k_in[$f] = sum($in_us);
+    if ($in_us > @k_max[$f]) { @k_max[$f] = $in_us; }
+  } else {
+    @u_tot_c = sum((uint64)1);
+    @u_tot_ex = sum($ex_us);
+    @u_c[$f] = count();
+    @u_ex[$f] = sum($ex_us);
+    @u_in[$f] = sum($in_us);
+    if ($in_us > @u_max[$f]) { @u_max[$f] = $in_us; }
+  }
+
+  if ($d > 1) { @fch[tid, $d - 1] = @fch[tid, $d - 1] + $in; }
+  $x = delete(@fn, (tid, $d));
+  $x = delete(@fk, (tid, $d));
+  $x = delete(@ft0, (tid, $d));
+  $x = delete(@fch, (tid, $d));
+  @fd[tid] = $d - 1;
 }
-END { clear(@fd); clear(@fn); clear(@t0); clear(@ch); }
+
+interval:s:5
+{
+  $cc = (int64)@all_c;  $pc = (int64)@p_all_c;
+  $dc = $cc > $pc ? (uint64)($cc - $pc) : (uint64)0;   @p_all_c = (uint64)$cc;
+  $ce = (int64)@all_ex; $pe = (int64)@p_all_ex;
+  $de = $ce > $pe ? (uint64)($ce - $pe) : (uint64)0;   @p_all_ex = (uint64)$ce;
+  if ($dc > 0) {
+    $r10 = ($dc * 10) / 5;
+    $mx = @iv_max_us;
+    if ($dc >= 50) {
+      printf("%s  calls %d/s (%d)  self %d.%dms  slowest %d.%dms  ",
+             strftime("%H:%M:%S", nsecs), $dc / 5, $dc,
+             $de / 1000, ($de % 1000) / 100, $mx / 1000, ($mx % 1000) / 100);
+    } else {
+      printf("%s  calls %d.%d/s (%d)  self %d.%dms  slowest %d.%dms  ",
+             strftime("%H:%M:%S", nsecs), $r10 / 10, $r10 % 10, $dc,
+             $de / 1000, ($de % 1000) / 100, $mx / 1000, ($mx % 1000) / 100);
+    }
+    printf("%s\n", @iv_max_fn);
+    @iv_max_us = (uint64)0;
+  }
+}
+
+// The Ctrl-C report is split over several END probes (bpftrace >= 0.25 runs
+// them in file order) so that no single program exceeds the 512-byte BPF stack.
+END
+{
+  $el_ms = elapsed / 1000000;
+  if ($el_ms == 0) { $el_ms = 1; }
+  $tc = (uint64)@all_c;
+  $te = (uint64)@all_ex;
+
+  // Idle session (no q function call seen): print nothing at all.
+  if ($tc > 0) {
+    printf("\n== Q function profile (%d.%ds) =========================================\n",
+           $el_ms / 1000, ($el_ms % 1000) / 100);
+    $sn = (uint64)0;
+    for ($i : 0..22) { $sn += (uint64)@fbkt[$i]; }
+    $t50 = ($sn + 1) / 2;
+    $t95 = ($sn * 95 + 99) / 100;
+    $t99 = ($sn * 99 + 99) / 100;
+    $cum = (uint64)0;
+    $b50 = 21; $b95 = 21; $b99 = 21;
+    $g50 = 0;  $g95 = 0;  $g99 = 0;
+    for ($i : 0..22) {
+      $cum += (uint64)@fbkt[$i];
+      if (!$g50 && $cum >= $t50) { $b50 = $i; $g50 = 1; }
+      if (!$g95 && $cum >= $t95) { $b95 = $i; $g95 = 1; }
+      if (!$g99 && $cum >= $t99) { $b99 = $i; $g99 = 1; }
+    }
+    printf("Calls: %d total (%d user, %d L internal k))  self time: %d.%dms\n",
+           $tc, (uint64)@u_tot_c, (uint64)@k_tot_c, $te / 1000, ($te % 1000) / 100);
+    printf("Inclusive call latency: p50 %s  p95 %s  p99 %s  max %d.%dms\n",
+           @bl[$b50], @bl[$b95], @bl[$b99], @ses_max_us / 1000, (@ses_max_us % 1000) / 100);
+  }
+}
+
+END
+{
+  $ue = (uint64)@u_tot_ex;
+  if ((uint64)@all_c > 0 && (uint64)@u_tot_c > 0) {
+    printf("\nTop user q functions by self (exclusive) time:\n");
+    printf("   #     CALLS   SELF MS  SHARE   INCL MS    AVG US    MAX MS  FUNCTION\n");
+    for ($rank : 0..15) {
+      $best = (uint64)0;
+      $found = 0;
+      for ($kv : @u_ex) {
+        if ($found == 0 || $kv.1 > $best) {
+          $best = (uint64)$kv.1;
+          @top_f = $kv.0;
+          $found = 1;
+        }
+      }
+      if ($found) {
+        $f = @top_f;
+        $c = (uint64)@u_c[$f];
+        $in = (uint64)@u_in[$f];
+        $mx = @u_max[$f];
+        $avg = $c > 0 ? $in / $c : (uint64)0;
+        $pct10 = $ue > 0 ? ($best * 1000) / $ue : (uint64)0;
+        printf("  %2d  %8d  %6d.%d  %3d.%d%%  %6d.%d  %8d  %6d.%d  %s\n",
+               $rank + 1, $c, $best / 1000, ($best % 1000) / 100,
+               $pct10 / 10, $pct10 % 10,
+               $in / 1000, ($in % 1000) / 100, $avg,
+               $mx / 1000, ($mx % 1000) / 100, $f);
+        $x = delete(@u_ex, $f);
+      }
+    }
+  }
+}
+
+END
+{
+  if ((uint64)@all_c > 0 && (uint64)@u_tot_c > 0 && len(@u_max) > 0) {
+    printf("\nSpikiest user q functions (by max single-call inclusive latency):\n");
+    printf("   #    MAX MS    AVG US     CALLS  FUNCTION\n");
+    for ($rank : 0..5) {
+      $best = (uint64)0;
+      $found = 0;
+      for ($kv : @u_max) {
+        if ($found == 0 || $kv.1 > $best) {
+          $best = $kv.1;
+          @top_f = $kv.0;
+          $found = 1;
+        }
+      }
+      if ($found) {
+        $f = @top_f;
+        $c = (uint64)@u_c[$f];
+        $in = (uint64)@u_in[$f];
+        $avg = $c > 0 ? $in / $c : (uint64)0;
+        printf("  %2d  %6d.%d  %8d  %8d  %s\n",
+               $rank + 1, $best / 1000, ($best % 1000) / 100, $avg, $c, $f);
+        $x = delete(@u_max, $f);
+      }
+    }
+  }
+}
+
+END
+{
+  $ke = (uint64)@k_tot_ex;
+  if ((uint64)@all_c > 0 && (uint64)@k_tot_c > 0) {
+    printf("\nTop L internal k){...} functions by self time (total %d.%dms):\n",
+           $ke / 1000, ($ke % 1000) / 100);
+    printf("   #     CALLS   SELF MS   INCL MS    AVG US    MAX MS  FUNCTION\n");
+    for ($rank : 0..5) {
+      $best = (uint64)0;
+      $found = 0;
+      for ($kv : @k_ex) {
+        if ($found == 0 || $kv.1 > $best) {
+          $best = (uint64)$kv.1;
+          @top_f = $kv.0;
+          $found = 1;
+        }
+      }
+      if ($found) {
+        $f = @top_f;
+        $c = (uint64)@k_c[$f];
+        $in = (uint64)@k_in[$f];
+        $mx = @k_max[$f];
+        $avg = $c > 0 ? $in / $c : (uint64)0;
+        printf("  %2d  %8d  %6d.%d  %6d.%d  %8d  %6d.%d  %s\n",
+               $rank + 1, $c, $best / 1000, ($best % 1000) / 100,
+               $in / 1000, ($in % 1000) / 100, $avg,
+               $mx / 1000, ($mx % 1000) / 100, $f);
+        $x = delete(@k_ex, $f);
+      }
+    }
+  }
+}
+
+END
+{
+  clear(@bl); clear(@fd); clear(@ft0); clear(@fch); clear(@fn); clear(@fk);
+  clear(@fbkt); clear(@all_c); clear(@all_ex); clear(@p_all_c); clear(@p_all_ex);
+  clear(@iv_max_us); clear(@ses_max_us); clear(@iv_max_fn);
+  clear(@u_tot_c); clear(@u_tot_ex); clear(@u_c); clear(@u_ex); clear(@u_in); clear(@u_max);
+  clear(@k_tot_c); clear(@k_tot_ex); clear(@k_c); clear(@k_ex); clear(@k_in); clear(@k_max);
+  clear(@top_f);
+}

@@ -1,23 +1,193 @@
-// errors.bt: every error L raises, trapped or not, counted by its text, your q function it rose in (L's own
-// q.k functions skipped to their caller; "top level" outside any of yours), and the innermost function.  error (es): the error's text.  A trapped error
-// (@[f;x;handler]) fires too, so this also finds errors a handler swallows.
-// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
-//   sed "s|L_BIN|/proc/PID/exe|g" errors.bt > /tmp/x.bt && sudo bpftrace /tmp/x.bt -p PID
+// ASKS: Which errors does L raise, trapped ones too, and how often?
+// READ: ERR line on first (error, fn); 5s rate; Ctrl-C: top errors.
+// COST: Moderate-high: function__* names the raising fn; time-box.
+// errors.bt — Are there errors I am not seeing (trapped errors or storms)?
+//
+// Answers: Every error L raises — including errors caught and swallowed by
+//   @[f;x;handler] — which user function and evaluation raised each one, and
+//   whether an error storm is happening silently.
+// Output:  Silent when no errors occur. Prints a live ERR line the FIRST time
+//   each unique (error, function) pair fires (so storms never flood your screen),
+//   plus a 1-line rate summary every 5s while errors continue. On Ctrl-C, prints
+//   Top 15 errors by count with rate/s, user function, and sample eval text.
+//   Note: startup `'q.q: No such file or directory` is L's optional init check.
+// Cost:    MODERATE-HIGH — error itself is cheap, but function__* is attached
+//   to name your raising lambda. Time-box on function-heavy servers, or copy
+//   and remove function__* to attribute by eval text only at near-zero cost.
+// Run:     sudo ./ltrace [PID] errors [SECONDS]
+
+config = {
+  max_strlen = 80;
+  on_stack_limit = 16;
+}
+
+BEGIN
+{
+  @pq = "(startup)";
+  @pu = "top level";
+  @last_e = "";
+  @last_u = "";
+  @p_tot = (uint64)0;
+  // Seed the per-CPU totals that interval/END read (zero contribution), so
+  // no read ever misses a key.
+  @tot_n = sum((uint64)0); @distinct = sum((uint64)0);
+}
+
+usdt:L_BIN:l:eval__start
+{
+  $d = @ed[tid] + 1;
+  @ed[tid] = $d;
+  $p = arg2 & 0x3ffffffffffffff;
+  if (arg1 == 5) {
+    @et[tid, $d] = ".z.ts";
+  } else if (arg2 != 0 && (arg2 >> 58) == 0) {
+    $kt = *(int16*)($p - 28);
+    if ($kt == 10) {
+      $n = *(int64*)($p - 24);
+      if ($n > 64) { $n = 64; }
+      if ($n < 0) { $n = 0; }
+      @et[tid, $d] = str($p, $n + 1);
+    } else if ($kt == 0 && *(int64*)($p - 24) > 0) {
+      $e0 = *(uint64*)$p;
+      $ep = (int64)($e0 & 0x3ffffffffffffff);
+      if ($e0 != 0 && ($e0 >> 58) == 0 && *(int16*)($ep - 28) == 10) {
+        $n = *(int64*)($ep - 24);
+        if ($n > 64) { $n = 64; }
+        if ($n < 0) { $n = 0; }
+        @et[tid, $d] = str($ep, $n + 1);
+      } else {
+        @et[tid, $d] = "(ipc list)";
+      }
+    } else {
+      @et[tid, $d] = "(non-text)";
+    }
+  } else {
+    @et[tid, $d] = "(atom)";
+  }
+  if (tid == pid) { @pq = @et[tid, $d]; }
+}
+
+usdt:L_BIN:l:eval__done
+/@ed[tid] > 0/
+{
+  $d = @ed[tid];
+  $x = delete(@et, (tid, $d));
+  $d = $d - 1;
+  @ed[tid] = $d;
+  if (tid == pid) { @pq = $d > 0 ? @et[tid, $d] : "(no eval)"; }
+}
+
 usdt:L_BIN:l:function__entry
 {
-  $d = @fd[tid] + 1; @fd[tid] = $d;
-  $p = (int64)(*(uint64*)arg0 & 0x3ffffffffffffff); $n = *(int64*)($p - 24);
+  $d = @fd[tid] + 1;
+  @fd[tid] = $d;
+  $p = (int64)(*(uint64*)arg0 & 0x3ffffffffffffff);
+  $n = *(int64*)($p - 24);
   if ($n > 0 && $n < 4096) {
-    $t = (int64)(*(uint64*)($p + 8 * ($n - 1)) & 0x3ffffffffffffff); $k = *(int64*)($t - 24);
-    if ($k > 60) { $k = 60; } if ($k < 0) { $k = 0; } @fn[tid, $d] = str($t, $k + 1);
-  } else { @fn[tid, $d] = "?"; }
-  // the user function: this one, unless it is L's own (q.k, shown as k){...}): then its caller's
-  if (strncmp(@fn[tid, $d], "k)", 2) == 0) { @uf[tid, $d] = $d > 1 ? @uf[tid, $d - 1] : "top level"; }
-  else { @uf[tid, $d] = @fn[tid, $d]; }
+    $t = (int64)(*(uint64*)($p + 8 * ($n - 1)) & 0x3ffffffffffffff);
+    $k = *(int64*)($t - 24);
+    if ($k > 52) { $k = 52; }
+    if ($k < 0) { $k = 0; }
+    @fn[tid, $d] = str($t, $k + 1);
+  } else {
+    @fn[tid, $d] = "?";
+  }
+  if (strncmp(@fn[tid, $d], "k)", 2) == 0) {
+    @uf[tid, $d] = $d > 1 ? @uf[tid, $d - 1] : "top level";
+  } else {
+    @uf[tid, $d] = @fn[tid, $d];
+  }
+  if (tid == pid) { @pu = @uf[tid, $d]; }
 }
+
 usdt:L_BIN:l:function__return
 /@fd[tid] > 0/
-{ $d = @fd[tid]; $x = delete(@fn, (tid, $d)); $x = delete(@uf, (tid, $d)); @fd[tid] = $d - 1; }
+{
+  $d = @fd[tid];
+  $x = delete(@fn, (tid, $d));
+  $x = delete(@uf, (tid, $d));
+  $d = $d - 1;
+  @fd[tid] = $d;
+  if (tid == pid) { @pu = $d > 0 ? @uf[tid, $d] : "top level"; }
+}
+
 usdt:L_BIN:l:error
-{ @errors[str(arg0), @fd[tid] > 0 ? @uf[tid, @fd[tid]] : "top level", @fd[tid] > 0 ? @fn[tid, @fd[tid]] : "top level"] = count(); }
-END { clear(@fd); clear(@fn); clear(@uf); }
+{
+  $e = str(arg0);
+  $main = tid == pid;
+  $u = @fd[tid] > 0 ? @uf[tid, @fd[tid]] : ($main ? "top level" : @pu);
+  $q = @ed[tid] > 0 ? @et[tid, @ed[tid]] : ($main ? "(startup)" : @pq);
+
+  if (!has_key(@seen, ($e, $u))) {
+    @seen[$e, $u] = 1;
+    @sample_q[$e, $u] = $q;
+    @distinct = sum((uint64)1);
+    printf("%s  ERR  '%-20s  in %-22s  eval: %s\n",
+           strftime("%H:%M:%S", nsecs), $e, $u, $q);
+  }
+  @tot_n = sum((uint64)1);
+  @err_n[$e, $u] = count();
+  @last_e = $e;
+  @last_u = $u;
+}
+
+interval:s:5
+{
+  $c = (int64)@tot_n;
+  $p = (int64)@p_tot;
+  $dn = $c > $p ? (uint64)($c - $p) : (uint64)0;
+  @p_tot = (uint64)$c;
+  if ($dn > 0) {
+    $r10 = ($dn * 10) / 5;
+    if ($dn >= 50) {
+      printf("%s  errors %d/s (%d in 5s)  latest: '%s in %s\n",
+             strftime("%H:%M:%S", nsecs), $dn / 5, $dn, @last_e, @last_u);
+    } else {
+      printf("%s  errors %d.%d/s (%d in 5s)  latest: '%s in %s\n",
+             strftime("%H:%M:%S", nsecs), $r10 / 10, $r10 % 10, $dn, @last_e, @last_u);
+    }
+  }
+}
+
+END
+{
+  $el_ms = elapsed / 1000000;
+  if ($el_ms == 0) { $el_ms = 1; }
+  $tn = (uint64)@tot_n;
+
+  // Idle session (no error seen): print nothing at all.
+  if ($tn > 0) {
+    printf("\n== Errors raised (%d.%ds) ==============================================\n",
+           $el_ms / 1000, ($el_ms % 1000) / 100);
+    $r10 = ($tn * 10000) / $el_ms;
+    printf("Total: %d errors (%d.%d/s) across %d distinct (error, function) pairs\n\n",
+           $tn, $r10 / 10, $r10 % 10, (uint64)@distinct);
+    printf("   #    COUNT   RATE/S  ERROR                 FUNCTION                SAMPLE EVAL\n");
+
+    for ($rank : 0..15) {
+      $best = (uint64)0;
+      $found = 0;
+      for ($kv : @err_n) {
+        if ($found == 0 || $kv.1 > $best) {
+          $best = (uint64)$kv.1;
+          @top_e = $kv.0.0;
+          @top_u = $kv.0.1;
+          $found = 1;
+        }
+      }
+      if ($found) {
+        $e = @top_e;
+        $u = @top_u;
+        $er10 = ($best * 10000) / $el_ms;
+        printf("  %2d  %7d  %5d.%d  '%-20s %-22s  %s\n",
+               $rank + 1, $best, $er10 / 10, $er10 % 10, $e, $u, @sample_q[$e, $u]);
+        $x = delete(@err_n, ($e, $u));
+      }
+    }
+    printf("\nNote: trapped errors (@[...]) fire here too; re-raised or peach errors count twice.\n");
+  }
+
+  clear(@ed); clear(@et); clear(@pq); clear(@fd); clear(@fn); clear(@uf); clear(@pu);
+  clear(@seen); clear(@sample_q); clear(@distinct); clear(@tot_n); clear(@p_tot);
+  clear(@err_n); clear(@last_e); clear(@last_u); clear(@top_e); clear(@top_u);
+}

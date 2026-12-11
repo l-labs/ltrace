@@ -1,27 +1,285 @@
-// eval_latency.bt: how long L takes to answer, as a distribution by kind, the count per client handle, and
-// the text of every evaluation over 50 ms (edit the 50000 below).  eval-start (handle, kind, the message K)
-// and eval-done (handle).  kind: 0 a sync message (.z.pg), 1 async (.z.ps), 2 a script line or a char
-// vector applied to text, 3 a console line, 4 http (.z.ph, .z.pp), 5 a timer tick (.z.ts).  The open and
-// close handlers (.z.po, .z.pc) are not evaluations: find them with function-entry.  Pairs nest
-// (a console line that runs \l fires a script-line pair inside its own), so they are paired by thread AND
-// depth.  An evaluation that exits the process fires no done.
-// Run, on a live L whose process id is PID (L says it: .z.i; from a client, h".z.i"):
-//   sed "s|L_BIN|/proc/PID/exe|g" eval_latency.bt > /tmp/e.bt && sudo bpftrace /tmp/e.bt -p PID
+// ASKS: Which queries are slow (>50ms), and eval p50/p95/p99 by kind?
+// READ: SLOW line: ms, hN/kind, text; 5s line: rate, p50/p95/p99, max.
+// COST: Low-moderate: eval__start/done only (~0.6us each); prod-safe.
+// eval_latency.bt — Which queries are slow, and what is L's latency distribution?
+//
+// Answers: Is the whole server slow or just a few queries? Which queries exceed
+//   the slow threshold (default 50 ms), and what are p50/p95/p99 by interval and kind?
+// Output:  Silent when idle. Prints a live SLOW line immediately for each eval
+//   over 50 ms (with handle/kind and text; the first 20 per 5 s, then a count),
+//   plus a compact 1-line summary every
+//   5s of activity. On Ctrl-C, prints session percentiles, a breakdown by kind
+//   (sync/async/script/console/http/timer), and top 10 slow queries.
+// Cost:    LOW to moderate — attaches eval__start/eval__done only; safe to leave
+//   running on production servers (only script loads burst high rates).
+// Tune:    Edit 50000 (50 ms slow threshold in us) or `interval:s:5` below.
+// Run:     sudo ./ltrace [PID] evals [SECONDS]
+
+config = {
+  max_strlen = 128;
+  on_stack_limit = 16;
+}
+
+BEGIN
+{
+  @kname[0] = "sync";   @kname[1] = "async";   @kname[2] = "script";
+  @kname[3] = "console"; @kname[4] = "http";   @kname[5] = "timer";
+  @bl[0]  = "<1us";   @bl[1]  = "<=2us";  @bl[2]  = "<=5us";  @bl[3]  = "<=10us";
+  @bl[4]  = "<=20us"; @bl[5]  = "<=50us"; @bl[6]  = "<=100us"; @bl[7] = "<=200us";
+  @bl[8]  = "<=500us"; @bl[9] = "<=1ms";  @bl[10] = "<=2ms";  @bl[11] = "<=5ms";
+  @bl[12] = "<=10ms"; @bl[13] = "<=20ms"; @bl[14] = "<=50ms"; @bl[15] = "<=100ms";
+  @bl[16] = "<=200ms"; @bl[17] = "<=500ms"; @bl[18] = "<=1s"; @bl[19] = "<=2s";
+  @bl[20] = "<=5s";   @bl[21] = ">5s";
+  @iv_max_us = (uint64)0; @ses_max_us = (uint64)0;
+  @iv_max_h  = 0; @iv_max_k = 0; @ses_max_h = 0; @ses_max_k = 0;
+  @iv_max_q  = ""; @ses_max_q = "";
+  // Seed every per-CPU key that interval/END read (zero contribution), so no
+  // read ever misses a key, plus the plain "prev" snapshot read before write.
+  for ($i : 0..22) { @ebkt[$i] = sum((uint64)0); }
+  for ($i : 0..22) { @pebkt[$i] = (uint64)0; }
+  for ($k : 0..6)  { @kn[$k] = sum((uint64)0); }
+  @tot_n = sum((uint64)0); @tot_us = sum((uint64)0); @slow_tot = sum((uint64)0);
+}
+
 usdt:L_BIN:l:eval__start
 {
-  $d = @ed[tid] + 1; @ed[tid] = $d; @kind[tid, $d] = arg1; @t0[tid, $d] = nsecs;
-  @evals_by_handle_kind[arg0, arg1] = count();
-  // the message as text when it is a char vector: K word top 6 bits 0 (a vector), type -28 is 10 (char)
+  $d = @ed[tid] + 1;
+  @ed[tid] = $d;
+  @ek[tid, $d] = arg1;
+  @et0[tid, $d] = nsecs;
   $p = arg2 & 0x3ffffffffffffff;
-  if (arg2 != 0 && (arg2 >> 58) == 0 && *(int16*)($p - 28) == 10) {
-    $n = *(int64*)($p - 24); if ($n > 120) { $n = 120; } @text[tid, $d] = str($p, $n + 1);
-  } else { @text[tid, $d] = "(not text)"; }
+  if (arg1 == 5) {
+    @et[tid, $d] = ".z.ts";
+  } else if (arg2 != 0 && (arg2 >> 58) == 0) {
+    $kt = *(int16*)($p - 28);
+    if ($kt == 10) {
+      $n = *(int64*)($p - 24);
+      if ($n > 100) { $n = 100; }
+      if ($n < 0) { $n = 0; }
+      @et[tid, $d] = str($p, $n + 1);
+    } else if ($kt == 0 && *(int64*)($p - 24) > 0) {
+      $e0 = *(uint64*)$p;
+      $ep = (int64)($e0 & 0x3ffffffffffffff);
+      if ($e0 != 0 && ($e0 >> 58) == 0 && *(int16*)($ep - 28) == 10) {
+        $n = *(int64*)($ep - 24);
+        if ($n > 100) { $n = 100; }
+        if ($n < 0) { $n = 0; }
+        @et[tid, $d] = str($ep, $n + 1);
+      } else {
+        @et[tid, $d] = "(ipc list)";
+      }
+    } else {
+      @et[tid, $d] = "(non-text)";
+    }
+  } else {
+    @et[tid, $d] = "(atom)";
+  }
 }
+
 usdt:L_BIN:l:eval__done
 /@ed[tid] > 0/
 {
-  $d = @ed[tid]; $us = (uint64)((int64)nsecs - (int64)@t0[tid, $d]) / 1000; @latency_us[@kind[tid, $d]] = hist($us);
-  if ($us > 50000) { printf("SLOW %6d us kind %d handle %d: %s\n", $us, @kind[tid, $d], arg0, @text[tid, $d]); }
-  $x = delete(@t0, (tid, $d)); $x = delete(@kind, (tid, $d)); $x = delete(@text, (tid, $d)); @ed[tid] = $d - 1;
+  $d = @ed[tid];
+  $ns = (int64)nsecs - (int64)@et0[tid, $d];
+  if ($ns < 0) { $ns = 0; }
+  $us = (uint64)$ns / 1000;
+  $k = @ek[tid, $d];
+  $txt = @et[tid, $d];
+
+  $b = 0;
+
+  if ($us < 2000) {
+    if ($us < 50) {
+      $b = $us < 5 ? ($us < 1 ? 0 : ($us < 2 ? 1 : 2)) : ($us < 10 ? 3 : ($us < 20 ? 4 : 5));
+    } else {
+      $b = $us < 500 ? ($us < 100 ? 6 : ($us < 200 ? 7 : 8)) : ($us < 1000 ? 9 : 10);
+    }
+  } else {
+    if ($us < 100000) {
+      $b = $us < 20000 ? ($us < 5000 ? 11 : ($us < 10000 ? 12 : 13)) : ($us < 50000 ? 14 : 15);
+    } else {
+      $b = $us < 1000000 ? ($us < 200000 ? 16 : ($us < 500000 ? 17 : 18)) : ($us < 2000000 ? 19 : ($us < 5000000 ? 20 : 21));
+    }
+  }
+  @ebkt[$b] = sum((uint64)1);
+  @tot_n = sum((uint64)1);
+  @tot_us = sum($us);
+  @kn[$k] = sum((uint64)1);
+  @kus[$k] = sum($us);
+  if ($us > @kmax[$k]) { @kmax[$k] = $us; }
+
+  if ($us >= @iv_max_us) {
+    @iv_max_us = $us; @iv_max_h = arg0; @iv_max_k = $k; @iv_max_q = $txt;
+  }
+  if ($us >= @ses_max_us) {
+    @ses_max_us = $us; @ses_max_h = arg0; @ses_max_k = $k; @ses_max_q = $txt;
+  }
+
+  // Slow query threshold: 50000 us (50 ms)
+  if ($us > 50000) {
+    $kl = has_key(@kname, $k) ? @kname[$k] : "?";
+    @sl_n = @sl_n + 1;   // at most 20 SLOW lines per 5 s; the rest are counted
+    if (@sl_n > 20) {
+    } else if (arg0 > 0) {
+      printf("%s  SLOW  %6d.%dms  h%-4d %-7s  %s\n",
+             strftime("%H:%M:%S", nsecs), $us / 1000, ($us % 1000) / 100, arg0, $kl, $txt);
+    } else if ($d > 1) {
+      printf("%s  SLOW  %6d.%dms  %-7s (d%d)   %s\n",
+             strftime("%H:%M:%S", nsecs), $us / 1000, ($us % 1000) / 100, $kl, $d, $txt);
+    } else {
+      printf("%s  SLOW  %6d.%dms  %-13s  %s\n",
+             strftime("%H:%M:%S", nsecs), $us / 1000, ($us % 1000) / 100, $kl, $txt);
+    }
+    @slow_tot = sum((uint64)1);
+    @slow_n[$txt] = count();
+    @slow_us[$txt] = sum($us);
+    if ($us > @slow_max[$txt]) { @slow_max[$txt] = $us; }
+  }
+
+  $x = delete(@et0, (tid, $d));
+  $x = delete(@ek, (tid, $d));
+  $x = delete(@et, (tid, $d));
+  @ed[tid] = $d - 1;
 }
-END { clear(@ed); clear(@t0); clear(@kind); clear(@text); }
+
+interval:s:5
+{
+  $dn = (uint64)0;
+  for ($i : 0..22) {
+    $c = (int64)@ebkt[$i];
+    $p = (int64)@pebkt[$i];
+    $dc = $c > $p ? (uint64)($c - $p) : (uint64)0;
+    @pebkt[$i] = (uint64)$c;
+    @ib[$i] = $dc;
+    $dn += $dc;
+  }
+  if ($dn > 0) {
+    $t50 = ($dn + 1) / 2;
+    $t95 = ($dn * 95 + 99) / 100;
+    $t99 = ($dn * 99 + 99) / 100;
+    $cum = (uint64)0;
+    $b50 = 21; $b95 = 21; $b99 = 21;
+    $g50 = 0;  $g95 = 0;  $g99 = 0;
+    for ($i : 0..22) {
+      $cum += @ib[$i];
+      if (!$g50 && $cum >= $t50) { $b50 = $i; $g50 = 1; }
+      if (!$g95 && $cum >= $t95) { $b95 = $i; $g95 = 1; }
+      if (!$g99 && $cum >= $t99) { $b99 = $i; $g99 = 1; }
+    }
+    $mx = @iv_max_us;
+    $mk = @iv_max_k;
+    $kl = has_key(@kname, $mk) ? @kname[$mk] : "?";
+    $r10 = ($dn * 10) / 5;
+    if ($dn >= 50) {
+      printf("%s  evals %d/s (%d)  p50 %s  p95 %s  p99 %s  max %d.%dms",
+             strftime("%H:%M:%S", nsecs), $dn / 5, $dn,
+             @bl[$b50], @bl[$b95], @bl[$b99], $mx / 1000, ($mx % 1000) / 100);
+    } else {
+      printf("%s  evals %d.%d/s (%d)  p50 %s  p95 %s  p99 %s  max %d.%dms",
+             strftime("%H:%M:%S", nsecs), $r10 / 10, $r10 % 10, $dn,
+             @bl[$b50], @bl[$b95], @bl[$b99], $mx / 1000, ($mx % 1000) / 100);
+    }
+    if (@iv_max_h > 0) {
+      printf("  slowest: h%d %s \"%s\"\n", @iv_max_h, $kl, @iv_max_q);
+    } else {
+      printf("  slowest: %s \"%s\"\n", $kl, @iv_max_q);
+    }
+    @iv_max_us = (uint64)0;
+    if (@sl_n > 20) {
+      printf("%s  (+%d more SLOW lines in these 5s; see the summary)\n",
+             strftime("%H:%M:%S", nsecs), @sl_n - 20);
+    }
+    @sl_n = 0;
+  }
+}
+
+END
+{
+  $el_ms = elapsed / 1000000;
+  if ($el_ms == 0) { $el_ms = 1; }
+  $tn = (uint64)@tot_n;
+
+  // Idle session (no evaluation seen): print nothing at all.
+  if ($tn > 0) {
+    printf("\n== Evaluation latency (%d.%ds) =========================================\n",
+           $el_ms / 1000, ($el_ms % 1000) / 100);
+    $sn = (uint64)0;
+    for ($i : 0..22) { $sn += (uint64)@ebkt[$i]; }
+    $t50 = ($sn + 1) / 2;
+    $t95 = ($sn * 95 + 99) / 100;
+    $t99 = ($sn * 99 + 99) / 100;
+    $cum = (uint64)0;
+    $b50 = 21; $b95 = 21; $b99 = 21;
+    $g50 = 0;  $g95 = 0;  $g99 = 0;
+    for ($i : 0..22) {
+      $cum += (uint64)@ebkt[$i];
+      if (!$g50 && $cum >= $t50) { $b50 = $i; $g50 = 1; }
+      if (!$g95 && $cum >= $t95) { $b95 = $i; $g95 = 1; }
+      if (!$g99 && $cum >= $t99) { $b99 = $i; $g99 = 1; }
+    }
+    $r10 = ($tn * 10000) / $el_ms;
+    $mx = @ses_max_us;
+    printf("Total: %d evals (%d.%d/s)  slow (>50ms): %d\n",
+           $tn, $r10 / 10, $r10 % 10, (uint64)@slow_tot);
+    printf("Latency: p50 %s  p95 %s  p99 %s  max %d.%dms\n",
+           @bl[$b50], @bl[$b95], @bl[$b99], $mx / 1000, ($mx % 1000) / 100);
+
+    $tu = (uint64)@tot_us;
+    printf("\nBy kind:\n");
+    printf("  KIND       EVALS    TOTAL MS  SHARE    AVG US    MAX MS\n");
+    for ($k : 0..6) {
+      $kc = (uint64)@kn[$k];
+      if ($kc > 0) {
+        $ku = (uint64)@kus[$k];
+        $km = @kmax[$k];
+        $pct10 = $tu > 0 ? ($ku * 1000) / $tu : (uint64)0;
+        printf("  %-8s %7d  %8d.%d  %3d.%d%%  %8d  %6d.%d\n",
+               @kname[$k], $kc, $ku / 1000, ($ku % 1000) / 100,
+               $pct10 / 10, $pct10 % 10, $ku / $kc,
+               $km / 1000, ($km % 1000) / 100);
+      }
+    }
+
+    if (@slow_tot > 0) {
+      printf("\nTop slow evaluations (>50ms, by total time):\n");
+      printf("   #  COUNT   TOTAL MS    MAX MS  TEXT\n");
+      for ($rank : 0..10) {
+        $best = (uint64)0;
+        $found = 0;
+        for ($kv : @slow_us) {
+          if ($found == 0 || $kv.1 > $best) {
+            $best = (uint64)$kv.1;
+            @top_q = $kv.0;
+            $found = 1;
+          }
+        }
+        if ($found) {
+          $q = @top_q;
+          $sc = (uint64)@slow_n[$q];
+          $sm = @slow_max[$q];
+          printf("  %2d  %5d  %7d.%d  %6d.%d  %s\n",
+                 $rank + 1, $sc, $best / 1000, ($best % 1000) / 100,
+                 $sm / 1000, ($sm % 1000) / 100, $q);
+          $x = delete(@slow_us, $q);
+        }
+      }
+    } else {
+      $sk = @ses_max_k;
+      $sl = has_key(@kname, $sk) ? @kname[$sk] : "?";
+      if (@ses_max_h > 0) {
+        printf("\nNo evaluations exceeded 50ms. Slowest: %d.%dms  h%d %s  %s\n",
+               $mx / 1000, ($mx % 1000) / 100, @ses_max_h, $sl, @ses_max_q);
+      } else {
+        printf("\nNo evaluations exceeded 50ms. Slowest: %d.%dms  %s  %s\n",
+               $mx / 1000, ($mx % 1000) / 100, $sl, @ses_max_q);
+      }
+    }
+  }
+
+  clear(@kname); clear(@bl); clear(@ed); clear(@ek); clear(@et0); clear(@et);
+  clear(@ebkt); clear(@pebkt); clear(@ib); clear(@tot_n); clear(@tot_us);
+  clear(@kn); clear(@kus); clear(@kmax);
+  clear(@iv_max_us); clear(@iv_max_h); clear(@iv_max_k); clear(@iv_max_q);
+  clear(@ses_max_us); clear(@ses_max_h); clear(@ses_max_k); clear(@ses_max_q);
+  clear(@sl_n); clear(@slow_tot); clear(@slow_n); clear(@slow_us); clear(@slow_max); clear(@top_q);
+}
