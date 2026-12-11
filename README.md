@@ -6,16 +6,16 @@ and prints the answer; you need no bpftrace knowledge.
 
 ## Install
 
-One static binary for Linux x86-64. Download it and its checksum from the
-[v0.1.0 release](https://github.com/l-labs/ltrace/releases/tag/v0.1.0) (or
-`gh release download v0.1.0 -R l-labs/ltrace`), then:
+One static binary for Linux x86-64:
 
 ```sh
-sha256sum -c SHA256SUMS
-chmod +x ltrace-x86_64 && mv ltrace-x86_64 ltrace
+curl -fsSLo ltrace https://lv1.sh/api/download/20261210/tools/ltrace-x86_64
+echo "696ccd268aae49a62fe8423949f5c559c52112f655eddae47f05d7a3c1554217  ltrace" | sha256sum -c
+chmod +x ltrace
 sudo ./ltrace setup
 ```
 ```text
+ltrace: OK
 ltrace: bpftrace v0.27.1 ready at /var/cache/ltrace/c8d570302725bd1a3ed2f23bfa8d83dd78bde95daa98856279343052db5799c9
 ```
 
