@@ -1,0 +1,61 @@
+// ASKS: Which -N! system doors are hot or slow, and from which q code?
+// READ: SLOW DOOR line over 10ms; 5s line; Ctrl-C: by door and q fn.
+// COST: High: function__* names the caller; time-box, e.g. bangs 10.
+// bangs.bt - which numbered doors (-N!x) does L use, how often, how slow?
+// bang__start (n, text, x) and bang__done (n, dur_ns, is_err): n is N as a
+// positive number (-16! reports 16, the display door 0N! -2147483648); text
+// the argument as text. Doors nest (-32! runs .Q.btoa; a door can nest in
+// itself), so start and done pair by thread and depth, never by n; dur_ns
+// needs no pairing, and an outer door's time holds the inner's. 52
+// (.dbg.probe, .z.tick, .z.tock: a pair around each mark) is left out; a script
+// load fires -1! once per line. bang carries no q stack: function__entry/return
+// keep each thread's innermost function of yours (L's own, flags bit 1,
+// skipped; "(top level)" or "(worker)" outside any). is_err 1: the door
+// raised. Silent when idle: a SLOW DOOR line per door over 10 ms (the first
+// 20 per 5 s, then a count), a 5 s line; at stop the time (us) by door,
+// calls, total us and raises by door and q function. For low cost, copy it
+// without the two function__ probes and the q function key.
+// Tune: 10000 (us), interval:s:5 and its / 5.  Run: sudo ./ltrace [PID] bangs
+config = { max_strlen = 128; on_stack_limit = 16; }
+BEGIN { @n = count(); zero(@n); @nns = sum((uint64)0); }   // read in kernel: exist from the start
+usdt:L_BIN:l:function__entry
+/!(arg3 & 2)/
+{ $d = @fd[tid] + 1; @fd[tid] = $d; @fn[tid, $d] = str(arg0, 64); }
+usdt:L_BIN:l:function__return
+/!(arg3 & 2) && @fd[tid] > 0/
+{ $d = @fd[tid]; $x = delete(@fn, (tid, $d)); @fd[tid] = $d - 1; }
+usdt:L_BIN:l:bang__start
+/arg0 != 52/
+{ $d = @bd[tid] + 1; @bd[tid] = $d; @bt[tid, $d] = str(arg1, 48); }
+usdt:L_BIN:l:bang__done
+/arg0 != 52 && @bd[tid] > 0/
+{
+  $d = @bd[tid]; $f = @fd[tid] > 0 ? @fn[tid, @fd[tid]] : (tid == pid ? "(top level)" : "(worker)");
+  if (arg1 > 0) {
+    $us = (uint64)arg1 / 1000;
+    @door_us[arg0] = hist($us); @calls[arg0, $f] = count(); @total_us[arg0, $f] = sum((uint64)arg1); @n = count(); @nns = sum((uint64)arg1);   // ns
+    if (arg2 == 1) { @raised[arg0, $f] = count(); }
+    if ($us > 10000) {
+      @lw = @lw + 1;
+      if (@lw <= 20) {
+        printf("%s  SLOW DOOR  N %d  %d us  in %s  arg: %s%s\n", strftime("%H:%M:%S", nsecs), arg0, $us, $f,
+               @bt[tid, $d], arg2 == 1 ? "  (raised)" : "");
+      }
+    }
+  }
+  $x = delete(@bt, (tid, $d)); @bd[tid] = $d - 1;
+}
+interval:s:5
+{
+  $n = (uint64)@n;
+  if ($n > 0) { printf("%s  doors %d (%d/s)  %d us\n", strftime("%H:%M:%S", nsecs), $n, $n / 5, (uint64)@nns / 1000); }
+  if (@lw > 20) { printf("  (+%d more SLOW DOOR)\n", @lw - 20); }
+  zero(@n); zero(@nns); @lw = 0;
+}
+END
+{
+  printf("\n== Door time (us), by N (-2147483648 is 0N!)\n"); print(@door_us);
+  printf("\n== Calls, total us and raises, by N and q function\n"); print(@calls, 15); print(@total_us, 15, 1000); print(@raised);
+  clear(@fd); clear(@fn); clear(@bd); clear(@bt); clear(@n); clear(@nns); clear(@lw);
+  clear(@door_us); clear(@calls); clear(@total_us); clear(@raised);
+}

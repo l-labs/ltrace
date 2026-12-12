@@ -1,249 +1,54 @@
 // ASKS: Who loads L: which handle, console, script, http or timer?
 // READ: 5s table per source: evals, rate/s, busy ms, share %, sample.
 // COST: Low-moderate: eval__start/done only; safe to leave running.
-// workload.bt - Who is loading L, through which door, and with what? (recipe: clients)
-//
-// Answers: Which client handles (h5, h6, ...), console, scripts, HTTP callers,
-//   or .z.ts timers are generating load, what share of server busy time each
-//   consumes, and a sample of what each source is running.
-// Output:  Silent when idle. Every 5s of activity, prints a compact ranked table
-//   of active sources (by busy time) with evals, rate/s, busy ms, share %, max ms,
-//   and heaviest sample text. On Ctrl-C, prints the full-session client ranking.
-//   Each eval's self time (less the evals nested in it) is charged to the
-//   source that started its top-level eval, as each one finishes: a client's
-//   \l (its script lines) lands on the client's row while it runs, and shares
-//   sum to 100%. EVALS counts finished top-level evals; MAX MS and SAMPLE are
-//   theirs. Note: a closed handle number may be reused by a new client.
-// Cost:    LOW to moderate - attaches eval__start/eval__done only; safe to leave
-//   running on production servers.
-// Tune:    Change `interval:s:5` and the `5` / `5000000` constants below.
-// Run:     sudo ./ltrace [PID] clients [SECONDS]   (alias: workload)
-
-config = {
-  max_strlen = 96;
-  on_stack_limit = 16;
-}
-
-BEGIN
-{
-  @kname[0] = "sync";   @kname[1] = "async";   @kname[2] = "script";
-  @kname[3] = "console"; @kname[4] = "http";   @kname[5] = "timer";
-  @p_all_n = (uint64)0;
-  @p_wall_us = (uint64)0;
-  @best_h = 0; @best_k = 0;
-  // Seed the per-CPU totals that interval/END read (zero contribution), so
-  // no read ever misses a key.
-  @all_n = sum((uint64)0); @all_wall_us = sum((uint64)0);
-}
-
-usdt:L_BIN:l:eval__start
-{
-  $d = @ed[tid] + 1;
-  @ed[tid] = $d;
-  @ek[tid, $d] = arg1;
-  @et0[tid, $d] = nsecs;
-  @ech[tid, $d] = 0;
-  if ($d == 1) { @rh[tid] = arg0; }   // the source every nested eval charges
-  $p = arg2 & 0x3ffffffffffffff;
-  if (arg1 == 5) {
-    @et[tid, $d] = ".z.ts";
-  } else if (arg2 != 0 && (arg2 >> 58) == 0) {
-    $kt = *(int16*)($p - 28);
-    if ($kt == 10) {
-      $n = *(int64*)($p - 24);
-      if ($n > 60) { $n = 60; }
-      if ($n < 0) { $n = 0; }
-      @et[tid, $d] = str($p, $n + 1);
-    } else if ($kt == 0 && *(int64*)($p - 24) > 0) {
-      $e0 = *(uint64*)$p;
-      $ep = (int64)($e0 & 0x3ffffffffffffff);
-      if ($e0 != 0 && ($e0 >> 58) == 0 && *(int16*)($ep - 28) == 10) {
-        $n = *(int64*)($ep - 24);
-        if ($n > 60) { $n = 60; }
-        if ($n < 0) { $n = 0; }
-        @et[tid, $d] = str($ep, $n + 1);
-      } else if (($e0 >> 58) == 11) {
-        @et[tid, $d] = str($ep);   // (`upd;`t;x): the function's name
-      } else {
-        @et[tid, $d] = "(ipc list)";
-      }
-    } else {
-      @et[tid, $d] = "(non-text)";
-    }
-  } else {
-    @et[tid, $d] = "(atom)";
-  }
-}
-
+// workload.bt - who is loading L, through which door, and with what? (clients)
+// A source is (kind, handle): kind 0 sync, 1 async, 2 script, 3 console,
+// 4 http, 5 timer; handle 0 for script, console and timer. eval__start only
+// counts the depth per thread; each top-level eval__done (text, dur_ns,
+// handle, kind, head) charges its dur_ns, nested evals (a client's \l)
+// included, to its source, so shares sum to 100%. Silent when idle; every
+// 5 s of activity a table: evals, /s, busy ms, share, max ms, and the text
+// of the source's slowest eval; at stop the same for the session. A closed
+// handle number may be reused by a new client.
+// Tune: interval:s:5 and the 5 below.  Run: sudo ./ltrace [PID] clients [SEC]
+config = { max_strlen = 128; on_stack_limit = 16; }
+BEGIN { @kn[0] = "sync"; @kn[1] = "async"; @kn[2] = "script"; @kn[3] = "console"; @kn[4] = "http"; @kn[5] = "timer";
+  @tb = (uint64)0; @stb = (uint64)0; @tn = 0; @stn = 0; }
+usdt:L_BIN:l:eval__start { @ed[tid] = @ed[tid] + 1; }
 usdt:L_BIN:l:eval__done
 /@ed[tid] > 0/
 {
-  $d = @ed[tid];
-  $in = (int64)nsecs - (int64)@et0[tid, $d];
-  if ($in < 0) { $in = 0; }
-  $ex = $in - @ech[tid, $d];
-  if ($ex < 0) { $ex = 0; }
-  if ($d > 1) { @ech[tid, $d - 1] = @ech[tid, $d - 1] + $in; }
-  $in_us = (uint64)$in / 1000;
-  $ex_us = (uint64)$ex / 1000;
-
-  // Self time goes to the source of the top-level eval (handle saved at its
-  // start, kind at depth 1) as each eval ends, so a long \l shows live.
-  // Every key gets a write here (EVALS adds 0 when nested): no missed read.
-  $h = @rh[tid];
-  $k = @ek[tid, 1];
-  $top = $d == 1 ? (uint64)1 : (uint64)0;
-  @all_n = sum($top);
-  @all_wall_us = sum($ex_us);
-  @iv_n[$h, $k] = sum($top);
-  @iv_us[$h, $k] = sum($ex_us);
-  @tot_n[$h, $k] = sum($top);
-  @tot_us[$h, $k] = sum($ex_us);
-  if ($d == 1) {
-    $txt = @et[tid, 1];
-    if ($in_us >= @iv_max[$h, $k]) {
-      @iv_max[$h, $k] = $in_us;
-      @iv_sample[$h, $k] = $txt;
-    }
-    if ($in_us >= @tot_max[$h, $k]) {
-      @tot_max[$h, $k] = $in_us;
-      @tot_sample[$h, $k] = $txt;
-    }
-  } else {
-    // until the top-level eval ends, its row's sample is its text
-    if (!has_key(@iv_sample, ($h, $k))) { @iv_sample[$h, $k] = @et[tid, 1]; }
-    if (!has_key(@tot_sample, ($h, $k))) { @tot_sample[$h, $k] = @et[tid, 1]; }
+  $d = @ed[tid]; @ed[tid] = $d - 1;
+  if ($d == 1 && arg1 > 0) {
+    $us = (uint64)arg1 / 1000; $s = (uint64)arg2 * 8 + (uint64)arg3;   // one key: handle and kind
+    @n[$s] += 1; @us[$s] += (int64)$us; @tb = @tb + $us; @tn = @tn + 1;   // plain maps hold int64
+    @sn[$s] += 1; @sus[$s] += (int64)$us; @stb = @stb + $us; @stn = @stn + 1;
+    if ($us >= @mx[$s]) { @mx[$s] = $us; @smp[$s] = str(arg0, 60); }
+    if ($us >= @smx[$s]) { @smx[$s] = $us; @ssmp[$s] = str(arg0, 60); }
   }
-
-  $x = delete(@et0, (tid, $d));
-  $x = delete(@ek, (tid, $d));
-  $x = delete(@et, (tid, $d));
-  $x = delete(@ech, (tid, $d));
-  @ed[tid] = $d - 1;
 }
-
 interval:s:5
 {
-  $cn = (int64)@all_n;       $pn = (int64)@p_all_n;
-  $dn = $cn > $pn ? (uint64)($cn - $pn) : (uint64)0;     @p_all_n = (uint64)$cn;
-  $cw = (int64)@all_wall_us; $pw = (int64)@p_wall_us;
-  $dw = $cw > $pw ? (uint64)($cw - $pw) : (uint64)0;     @p_wall_us = (uint64)$cw;
-
-  // A long \l finishes no top-level eval for many blocks, but its nested
-  // lines add busy time: print a block when either moved.
-  if ($dn + $dw > 0) {
-    $iv_tot_us = (uint64)0;
-    for ($kv : @iv_us) { $iv_tot_us += (uint64)$kv.1; }
-    $r10 = ($dn * 10) / 5;
-    $busy10 = ($dw * 1000) / 5000000;
-    if ($busy10 > 1000) { $busy10 = (uint64)1000; }
-    printf("\n%s  %d evals (%d.%d/s)  busy %d.%dms (%d.%d%% of 5s)\n",
-           strftime("%H:%M:%S", nsecs), $dn, $r10 / 10, $r10 % 10,
-           $dw / 1000, ($dw % 1000) / 100, $busy10 / 10, $busy10 % 10);
-    printf("  SOURCE          EVALS   RATE/S    BUSY MS  SHARE    MAX MS  SAMPLE\n");
-
-    for ($row : 0..8) {
-      $best = (uint64)0;
-      $found = 0;
-      for ($kv : @iv_us) {
-        if ($found == 0 || $kv.1 > $best) {
-          $best = (uint64)$kv.1;
-          @best_h = $kv.0.0;
-          @best_k = $kv.0.1;
-          $found = 1;
-        }
-      }
-      if ($found) {
-        $h = @best_h;
-        $k = @best_k;
-        $c = (uint64)@iv_n[$h, $k];
-        $mx = @iv_max[$h, $k];
-        $kl = has_key(@kname, $k) ? @kname[$k] : "?";
-        $pct10 = $iv_tot_us > 0 ? ($best * 1000) / $iv_tot_us : (uint64)0;
-        $sr10 = ($c * 10) / 5;
-        if ($h > 0) {
-          printf("  h%-6d %-7s %5d  %5d.%d  %7d.%d  %3d.%d%%  %4d.%03d  %s\n",
-                 $h, $kl, $c, $sr10 / 10, $sr10 % 10,
-                 $best / 1000, ($best % 1000) / 100,
-                 $pct10 / 10, $pct10 % 10,
-                 $mx / 1000, $mx % 1000, @iv_sample[$h, $k]);
-        } else {
-          printf("  %-14s  %5d  %5d.%d  %7d.%d  %3d.%d%%  %4d.%03d  %s\n",
-                 $kl, $c, $sr10 / 10, $sr10 % 10,
-                 $best / 1000, ($best % 1000) / 100,
-                 $pct10 / 10, $pct10 % 10,
-                 $mx / 1000, $mx % 1000, @iv_sample[$h, $k]);
-        }
-        $x = delete(@iv_us, ($h, $k));
-      }
+  if (@tn > 0) {
+    $t = @tb > 0 ? @tb : (uint64)1;
+    printf("%s  SOURCE          EVALS     /S  BUSY MS  SHARE   MAX MS  SLOWEST\n", strftime("%H:%M:%S", nsecs));
+    for ($kv : @us) {
+      $s = $kv.0;
+      printf("  %-8s h%-5d %7d %6d %8d %5d%% %8d  %s\n", @kn[(int64)($s % 8)], $s / 8, @n[$s], (uint64)@n[$s] / 5,
+             (uint64)$kv.1 / 1000, (uint64)$kv.1 * 100 / $t, @mx[$s] / 1000, @smp[$s]);
     }
-    clear(@iv_n); clear(@iv_us); clear(@iv_max); clear(@iv_sample);
   }
+  clear(@n); clear(@us); clear(@mx); clear(@smp); @tb = (uint64)0; @tn = 0;
 }
-
 END
 {
-  $el_ms = elapsed / 1000000;
-  if ($el_ms == 0) { $el_ms = 1; }
-  $tn = (uint64)@all_n;
-  $tw = (uint64)@all_wall_us;
-
-  // Idle session (no evaluation seen): print nothing at all.
-  if ($tn + $tw > 0) {
-    printf("\n== Client & source load (%d.%ds) =======================================\n",
-           $el_ms / 1000, ($el_ms % 1000) / 100);
-    $r10 = ($tn * 10000) / $el_ms;
-    $busy10 = $tw / $el_ms;
-    if ($busy10 > 1000) { $busy10 = (uint64)1000; }
-    printf("Total: %d evals (%d.%d/s)  eval busy %d.%dms (%d.%d%% of elapsed)\n\n",
-           $tn, $r10 / 10, $r10 % 10, $tw / 1000, ($tw % 1000) / 100,
-           $busy10 / 10, $busy10 % 10);
-    printf("  SOURCE          EVALS   RATE/S    BUSY MS  SHARE    AVG US    MAX MS  SAMPLE\n");
-
-    for ($rank : 0..15) {
-      $best = (uint64)0;
-      $found = 0;
-      for ($kv : @tot_us) {
-        if ($found == 0 || $kv.1 > $best) {
-          $best = (uint64)$kv.1;
-          @best_h = $kv.0.0;
-          @best_k = $kv.0.1;
-          $found = 1;
-        }
-      }
-      if ($found) {
-        $h = @best_h;
-        $k = @best_k;
-        $c = (uint64)@tot_n[$h, $k];
-        $mx = @tot_max[$h, $k];
-        $avg = $c > 0 ? $best / $c : (uint64)0;
-        $kl = has_key(@kname, $k) ? @kname[$k] : "?";
-        $pct10 = $tw > 0 ? ($best * 1000) / $tw : (uint64)0;
-        $sr10 = ($c * 10000) / $el_ms;
-        if ($h > 0) {
-          printf("  h%-6d %-7s %5d  %5d.%d  %7d.%d  %3d.%d%%  %8d  %4d.%03d  %s\n",
-                 $h, $kl, $c, $sr10 / 10, $sr10 % 10,
-                 $best / 1000, ($best % 1000) / 100,
-                 $pct10 / 10, $pct10 % 10, $avg,
-                 $mx / 1000, $mx % 1000, @tot_sample[$h, $k]);
-        } else {
-          printf("  %-14s  %5d  %5d.%d  %7d.%d  %3d.%d%%  %8d  %4d.%03d  %s\n",
-                 $kl, $c, $sr10 / 10, $sr10 % 10,
-                 $best / 1000, ($best % 1000) / 100,
-                 $pct10 / 10, $pct10 % 10, $avg,
-                 $mx / 1000, $mx % 1000, @tot_sample[$h, $k]);
-        }
-        $x = delete(@tot_us, ($h, $k));
-      }
-    }
-    printf("\nNote: client handles (hN) are fds and are reused after disconnect.\n");
-    printf("EVALS: finished top-level evals; BUSY: self time, nested evals on the\n");
-    printf("source that started them.\n");
+  if (@stn > 0) { printf("\n== Session, by source\n  SOURCE          EVALS  BUSY MS  SHARE   MAX MS  SLOWEST\n"); }
+  $t = @stb > 0 ? @stb : (uint64)1;
+  for ($kv : @sus) {
+    $s = $kv.0;
+    printf("  %-8s h%-5d %7d %8d %5d%% %8d  %s\n", @kn[(int64)($s % 8)], $s / 8, @sn[$s], (uint64)$kv.1 / 1000,
+           (uint64)$kv.1 * 100 / $t, @smx[$s] / 1000, @ssmp[$s]);
   }
-
-  clear(@kname); clear(@ed); clear(@ek); clear(@et0); clear(@et); clear(@ech);
-  clear(@rh); clear(@all_n); clear(@all_wall_us);
-  clear(@p_all_n); clear(@p_wall_us); clear(@best_h); clear(@best_k);
-  clear(@iv_n); clear(@iv_us); clear(@iv_max); clear(@iv_sample);
-  clear(@tot_n); clear(@tot_us); clear(@tot_max); clear(@tot_sample);
+  clear(@kn); clear(@ed); clear(@n); clear(@us); clear(@tb); clear(@tn); clear(@mx); clear(@smp);
+  clear(@sn); clear(@sus); clear(@stb); clear(@stn); clear(@smx); clear(@ssmp);
 }

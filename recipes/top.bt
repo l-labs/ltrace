@@ -1,481 +1,76 @@
 // ASKS: What is L doing now: load, slow evals, fns, heap, errors?
-// READ: Each 2s of activity: evals p50/p99, top fns, heap, errors, pool
-// COST: High: every family incl function__*; time-box, e.g. top 30.
-// top.bt - What is L doing right now? (live 2-second overview dashboard)
-//
-// Answers: Is L busy, slow, growing memory, throwing errors, decoding columns,
-//   or saturating its -s N worker pool right now?
-// Output:  Prints NOTHING while L is idle. Every 2s of activity, prints only
-//   the sections that fired: eval rate & p50/p95/p99/max + slowest query text,
-//   top 5 q functions by self time, heap growth, errors, decodes (WHOLE: whole
-//   columns of >= 1000 lanes), and worker pool busy %. On Ctrl-C, prints a
-//   full-session summary, and an "Unfinished at stop" line when the latest
-//   top-level eval has no done after 50 ms (still running, or L exited in it).
-// Cost:    HIGH when busy - attaches function__* and task__* (every q lambda
-//   call and parallel chunk). Use for interactive triage (`sudo ./ltrace top 30`),
-//   not 24/7 always-on monitoring (use evals/clients/locks for low-overhead watches).
-// Tune:    Change `interval:s:2` and the `2` / `2000000` constants below.
-// Run:     sudo ./ltrace [PID] top [SECONDS]
-
-config = {
-  max_strlen = 96;
-  on_stack_limit = 16;
-}
-
-BEGIN
+// READ: Each 2s of activity: evals, top fns, heap, errors, pool, doors.
+// COST: High: function__* fires per lambda call; time-box, e.g. top 30.
+// top.bt - what is L doing right now? (live 2-second overview)
+// Silent while idle. Every 2 s of activity, one line per family that fired:
+// evals (count, rate, avg, max and the slowest text), your q functions by
+// inclusive us (function__return; L's own, flags bit 1, left out), heap
+// growth (+KB, total MB, the q stack of the latest), errors (count, latest
+// text and q stack), decodes (count, WHOLE columns, lanes), pool (tasks,
+// busy % of the slots seen), -N! doors and lock waits. At stop, session
+// totals by function, heap q stack and error. eval, task, bang and lock
+// __done and function__return carry dur_ns in arg1 (0: began before attach,
+// skipped); times are summed in ns and divided once when printed.
+// Tune: interval:s:2 and the 2 / 2000000 below.  Run: sudo ./ltrace [PID] top
+config = { max_strlen = 256; on_stack_limit = 16; }
+BEGIN   // every counter read in kernel exists from the start: a read of a never-written one warns
 {
-  @kname[0] = "sync";   @kname[1] = "async";   @kname[2] = "script";
-  @kname[3] = "console"; @kname[4] = "http";   @kname[5] = "timer";
-  @bl[0]  = "<1us";   @bl[1]  = "<=2us";  @bl[2]  = "<=5us";  @bl[3]  = "<=10us";
-  @bl[4]  = "<=20us"; @bl[5]  = "<=50us"; @bl[6]  = "<=100us"; @bl[7] = "<=200us";
-  @bl[8]  = "<=500us"; @bl[9] = "<=1ms";  @bl[10] = "<=2ms";  @bl[11] = "<=5ms";
-  @bl[12] = "<=10ms"; @bl[13] = "<=20ms"; @bl[14] = "<=50ms"; @bl[15] = "<=100ms";
-  @bl[16] = "<=200ms"; @bl[17] = "<=500ms"; @bl[18] = "<=1s"; @bl[19] = "<=2s";
-  @bl[20] = "<=5s";   @bl[21] = ">5s";
-  // @cnt keys: 0=evals 1=fn 2=heap 3=small 4=large 5=err 6=dec 7=whole 8=tasks
-  // @acc keys: 0=heap_bytes 1=dec_lanes 2=dec_us 3=task_us
-  // Seed every per-CPU key that interval/END read (zero contribution), so no
-  // read ever misses a key, plus the plain "prev" snapshots read before write.
-  for ($i : 0..22) { @ebkt[$i] = sum((uint64)0); }
-  for ($i : 0..22) { @pebkt[$i] = (uint64)0; }
-  for ($i : 0..9)  { @cnt[$i] = sum((uint64)0); }
-  for ($i : 0..9)  { @p_cnt[$i] = (uint64)0; }
-  for ($i : 0..4)  { @acc[$i] = sum((uint64)0); }
-  for ($i : 0..4)  { @p_acc[$i] = (uint64)0; }
-  @iv_max_us = (uint64)0; @ses_max_us = (uint64)0;
-  @iv_max_h  = 0; @iv_max_k = 0; @ses_max_h = 0; @ses_max_k = 0;
-  @iv_max_q  = ""; @ses_max_q = "";
-  @hg_tot    = (uint64)0; @max_slot = 0;
-  @last_err  = ""; @last_err_fn = ""; @pu = "top level";
+  @emax = (uint64)0; @en = count(); @fc = count(); @hn = count(); @er = count(); @dn = count(); @dw = count();
+  @tn = count(); @bn = count(); @ln = count(); @s_evals = count(); zero(@en); zero(@fc); zero(@hn); zero(@er);
+  zero(@dn); zero(@dw); zero(@tn); zero(@bn); zero(@ln); zero(@s_evals); @ens = sum((uint64)0);
+  @hkb = sum((uint64)0); @dl = sum((uint64)0); @tns = sum((uint64)0); @bns = sum((uint64)0); @lns = sum((uint64)0);
 }
-
-usdt:L_BIN:l:eval__start
-{
-  $d = @ed[tid] + 1;
-  @ed[tid] = $d;
-  @ek[tid, $d] = arg1;
-  @et0[tid, $d] = nsecs;
-  if ($d == 1) { @ut = tid; }   // latest top-level start, read once in END
-  $p = arg2 & 0x3ffffffffffffff;
-  if (arg1 == 5) {
-    @et[tid, $d] = ".z.ts";
-  } else if (arg2 != 0 && (arg2 >> 58) == 0) {
-    $kt = *(int16*)($p - 28);
-    if ($kt == 10) {
-      $n = *(int64*)($p - 24);
-      if ($n > 80) { $n = 80; }
-      if ($n < 0) { $n = 0; }
-      @et[tid, $d] = str($p, $n + 1);
-    } else if ($kt == 0 && *(int64*)($p - 24) > 0) {
-      $e0 = *(uint64*)$p;
-      $ep = (int64)($e0 & 0x3ffffffffffffff);
-      if ($e0 != 0 && ($e0 >> 58) == 0 && *(int16*)($ep - 28) == 10) {
-        $n = *(int64*)($ep - 24);
-        if ($n > 80) { $n = 80; }
-        if ($n < 0) { $n = 0; }
-        @et[tid, $d] = str($ep, $n + 1);
-      } else if (($e0 >> 58) == 11) {
-        @et[tid, $d] = str($ep);   // (`upd;`t;x): the function's name
-      } else {
-        @et[tid, $d] = "(ipc list)";
-      }
-    } else {
-      @et[tid, $d] = "(non-text)";
-    }
-  } else {
-    @et[tid, $d] = "(atom)";
-  }
-}
-
 usdt:L_BIN:l:eval__done
-/@ed[tid] > 0/
+/arg1 > 0/
 {
-  $d = @ed[tid];
-  $ns = (int64)nsecs - (int64)@et0[tid, $d];
-  if ($ns < 0) { $ns = 0; }
-  $us = (uint64)$ns / 1000;
-  $k = @ek[tid, $d];
-
-  $b = 0;
-
-  if ($us < 2000) {
-    if ($us < 50) {
-      $b = $us < 5 ? ($us < 1 ? 0 : ($us < 2 ? 1 : 2)) : ($us < 10 ? 3 : ($us < 20 ? 4 : 5));
-    } else {
-      $b = $us < 500 ? ($us < 100 ? 6 : ($us < 200 ? 7 : 8)) : ($us < 1000 ? 9 : 10);
-    }
-  } else {
-    if ($us < 100000) {
-      $b = $us < 20000 ? ($us < 5000 ? 11 : ($us < 10000 ? 12 : 13)) : ($us < 50000 ? 14 : 15);
-    } else {
-      $b = $us < 1000000 ? ($us < 200000 ? 16 : ($us < 500000 ? 17 : 18)) : ($us < 2000000 ? 19 : ($us < 5000000 ? 20 : 21));
-    }
-  }
-  @ebkt[$b] = sum((uint64)1);
-  @cnt[0] = sum((uint64)1);
-
-  if ($us >= @iv_max_us) {
-    @iv_max_us = $us; @iv_max_h = arg0; @iv_max_k = $k; @iv_max_q = @et[tid, $d];
-  }
-  if ($us >= @ses_max_us) {
-    @ses_max_us = $us; @ses_max_h = arg0; @ses_max_k = $k; @ses_max_q = @et[tid, $d];
-  }
-
-  $x = delete(@et0, (tid, $d));
-  $x = delete(@ek, (tid, $d));
-  $x = delete(@et, (tid, $d));
-  @ed[tid] = $d - 1;
+  $us = (uint64)arg1 / 1000; @en = count(); @ens = sum((uint64)arg1); @s_evals = count();
+  if ($us > @emax) { @emax = $us; @eq = str(arg0, 80); }
 }
-
-usdt:L_BIN:l:function__entry
-{
-  $d = @fd[tid] + 1;
-  @fd[tid] = $d;
-  @ft0[tid, $d] = nsecs;
-  @fch[tid, $d] = 0;
-  $p = (int64)(*(uint64*)arg0 & 0x3ffffffffffffff);
-  $n = *(int64*)($p - 24);
-  if ($n > 0 && $n < 4096) {
-    $t = (int64)(*(uint64*)($p + 8 * ($n - 1)) & 0x3ffffffffffffff);
-    $k = *(int64*)($t - 24);
-    if ($k > 56) { $k = 56; }
-    if ($k < 0) { $k = 0; }
-    @fn[tid, $d] = str($t, $k + 1);
-  } else {
-    @fn[tid, $d] = "?";
-  }
-  if (strncmp(@fn[tid, $d], "k)", 2) == 0) {
-    @uf[tid, $d] = $d > 1 ? @uf[tid, $d - 1] : "top level";
-  } else {
-    @uf[tid, $d] = @fn[tid, $d];
-  }
-  if (tid == pid) { @pu = @uf[tid, $d]; }
-}
-
 usdt:L_BIN:l:function__return
-/@fd[tid] > 0/
-{
-  $d = @fd[tid];
-  $in = (int64)nsecs - (int64)@ft0[tid, $d];
-  if ($in < 0) { $in = 0; }
-  $ex = $in - @fch[tid, $d];
-  if ($ex < 0) { $ex = 0; }
-  $in_us = (uint64)$in / 1000;
-  $ex_us = (uint64)$ex / 1000;
-  $f = @fn[tid, $d];
-
-  @cnt[1] = sum((uint64)1);
-  @iv_fn_c[$f] = count();
-  @iv_fn_ex[$f] = sum($ex_us);
-  @iv_fn_in[$f] = sum($in_us);
-  @tot_fn_c[$f] = count();
-  @tot_fn_ex[$f] = sum($ex_us);
-  @tot_fn_in[$f] = sum($in_us);
-
-  if ($d > 1) { @fch[tid, $d - 1] = @fch[tid, $d - 1] + $in; }
-  $x = delete(@fn, (tid, $d));
-  $x = delete(@uf, (tid, $d));
-  $x = delete(@ft0, (tid, $d));
-  $x = delete(@fch, (tid, $d));
-  $d = $d - 1;
-  @fd[tid] = $d;
-  if (tid == pid) { @pu = $d > 0 ? @uf[tid, $d] : "top level"; }
-}
-
+/arg1 > 0 && !(arg3 & 2)/
+{ $f = str(arg0, 64); @fn_us[$f] = sum((uint64)arg1); @s_fn_us[$f] = sum((uint64)arg1); @fc = count(); }   // ns
 usdt:L_BIN:l:heap__grow
 {
-  @cnt[2] = sum((uint64)1);
-  if (arg2 == 0) { @cnt[3] = sum((uint64)1); } else { @cnt[4] = sum((uint64)1); }
-  @acc[0] = sum((uint64)arg0);
-  @hg_tot = (uint64)arg1;
+  $q = str(arg3); @hkb = sum((uint64)arg0 / 1024); @hn = count(); @hmb = (uint64)arg1 / 1048576; @hq = $q;
+  @s_heap_kb_by_qstack[$q] = sum((uint64)arg0 / 1024);
 }
-
-usdt:L_BIN:l:error
-{
-  @cnt[5] = sum((uint64)1);
-  @last_err = str(arg0);
-  @last_err_fn = @fd[tid] > 0 ? @uf[tid, @fd[tid]] : (tid == pid ? "top level" : @pu);
-}
-
-usdt:L_BIN:l:decode__start
-{
-  $d = @dd[tid] + 1;
-  @dd[tid] = $d;
-  @dt0[tid, $d] = nsecs;
-  @dl[tid, $d] = arg2 > 0 ? (uint64)arg2 : (uint64)0;
-  $tot = *(int64*)(arg0 + 32);
-  @dw[tid, $d] = (arg1 == 0 && arg2 == $tot) ? 1 : 0;
-}
-
-usdt:L_BIN:l:decode__done
-/@dd[tid] > 0/
-{
-  $d = @dd[tid];
-  $ns = (int64)nsecs - (int64)@dt0[tid, $d];
-  if ($ns < 0) { $ns = 0; }
-  @cnt[6] = sum((uint64)1);
-  // WHOLE: a whole column of >= 1000 lanes, the floor decodes.bt applies
-  if (@dw[tid, $d] && @dl[tid, $d] >= 1000) { @cnt[7] = sum((uint64)1); }
-  @acc[1] = sum(@dl[tid, $d]);
-  @acc[2] = sum((uint64)$ns / 1000);
-  $x = delete(@dt0, (tid, $d));
-  $x = delete(@dl, (tid, $d));
-  $x = delete(@dw, (tid, $d));
-  @dd[tid] = $d - 1;
-}
-
-usdt:L_BIN:l:task__start
-{
-  @tt0[tid] = nsecs;
-  if (arg0 > @max_slot) { @max_slot = arg0; }
-}
-
+usdt:L_BIN:l:error { $t = str(arg0, 64); $q = str(arg1); @er = count(); @ee = $t; @eqs = $q; @s_errors[$t, $q] = count(); }
+usdt:L_BIN:l:decode__done { @dn = count(); @dl = sum((uint64)arg2); if (arg2 == arg3 && arg3 >= 1000) { @dw = count(); } }
 usdt:L_BIN:l:task__done
-/@tt0[tid]/
-{
-  $ns = (int64)nsecs - (int64)@tt0[tid];
-  if ($ns < 0) { $ns = 0; }
-  @cnt[8] = sum((uint64)1);
-  @acc[3] = sum((uint64)$ns / 1000);
-  $x = delete(@tt0, tid);
-}
-
+/arg1 > 0/
+{ @tn = count(); @tns = sum((uint64)arg1); if (arg0 + 1 > @ns) { @ns = arg0 + 1; } }
+usdt:L_BIN:l:bang__done
+/arg1 > 0 && arg0 != 52/
+{ @bn = count(); @bns = sum((uint64)arg1); }
+usdt:L_BIN:l:lock__wait__done
+/arg1 > 0/
+{ @ln = count(); @lns = sum((uint64)arg1); }
 interval:s:2
 {
-  $d_ev = (uint64)0;
-  for ($i : 0..22) {
-    $c = (int64)@ebkt[$i];
-    $p = (int64)@pebkt[$i];
-    $dc = $c > $p ? (uint64)($c - $p) : (uint64)0;
-    @pebkt[$i] = (uint64)$c;
-    @ib[$i] = $dc;
-    $d_ev += $dc;
+  $e = (uint64)@en; $f = (uint64)@fc; $h = (uint64)@hn; $r = (uint64)@er; $d = (uint64)@dn; $t = (uint64)@tn;
+  $b = (uint64)@bn; $l = (uint64)@ln;
+  if ($e + $f + $h + $r + $d + $t + $b + $l > 0) { printf("-- %s\n", strftime("%H:%M:%S", nsecs)); }
+  if ($e > 0) { printf("evals    %d (%d/s)  avg %d us  max %d us: %s\n", $e, $e / 2, (uint64)@ens / $e / 1000, @emax, @eq); }
+  if ($f > 0) { printf("q fns    %d calls; top by inclusive us:\n", $f); print(@fn_us, 5, 1000); }
+  if ($h > 0) { printf("heap     +%d KB in %d growths  heap %d MB  latest in %s\n", (uint64)@hkb, $h, @hmb, @hq); }
+  if ($r > 0) { printf("errors   %d  latest '%s  in %s\n", $r, @ee, @eqs); }
+  if ($d > 0) { printf("decodes  %d (%d WHOLE)  %d lanes\n", $d, (uint64)@dw, (uint64)@dl); }
+  if ($t > 0 && @ns > 0) {
+    $pm = (uint64)@tns / ((uint64)@ns * 2000000); printf("pool     %d slots  %d tasks  busy %d.%d%%\n", @ns, $t, $pm / 10, $pm % 10);
   }
-
-  for ($i : 1..9) {
-    $c = (int64)@cnt[$i]; $p = (int64)@p_cnt[$i];
-    @dcnt[$i] = $c > $p ? (uint64)($c - $p) : (uint64)0;
-    @p_cnt[$i] = (uint64)$c;
-  }
-  for ($i : 0..4) {
-    $c = (int64)@acc[$i]; $p = (int64)@p_acc[$i];
-    @dacc[$i] = $c > $p ? (uint64)($c - $p) : (uint64)0;
-    @p_acc[$i] = (uint64)$c;
-  }
-
-  $d_fn = @dcnt[1]; $d_hg = @dcnt[2]; $d_err = @dcnt[5];
-  $d_dec = @dcnt[6]; $d_tk = @dcnt[8];
-
-  if ($d_ev + $d_fn + $d_hg + $d_err + $d_dec + $d_tk > 0) {
-    printf("\n-- %s (2s) ------------------------------------------------------\n",
-           strftime("%H:%M:%S", nsecs));
-
-    if ($d_ev > 0) {
-      $t50 = ($d_ev + 1) / 2;
-      $t95 = ($d_ev * 95 + 99) / 100;
-      $t99 = ($d_ev * 99 + 99) / 100;
-      $cum = (uint64)0;
-      $b50 = 21; $b95 = 21; $b99 = 21;
-      $g50 = 0;  $g95 = 0;  $g99 = 0;
-      for ($i : 0..22) {
-        $cum += @ib[$i];
-        if (!$g50 && $cum >= $t50) { $b50 = $i; $g50 = 1; }
-        if (!$g95 && $cum >= $t95) { $b95 = $i; $g95 = 1; }
-        if (!$g99 && $cum >= $t99) { $b99 = $i; $g99 = 1; }
-      }
-      $r10 = ($d_ev * 10) / 2;
-      $mx = @iv_max_us;
-      if ($d_ev >= 20) {
-        printf("evals    %d/s (%d)  p50 %s  p95 %s  p99 %s  max %d.%03dms\n",
-               $d_ev / 2, $d_ev, @bl[$b50], @bl[$b95], @bl[$b99], $mx / 1000, $mx % 1000);
-      } else {
-        printf("evals    %d.%d/s (%d)  p50 %s  p95 %s  p99 %s  max %d.%03dms\n",
-               $r10 / 10, $r10 % 10, $d_ev, @bl[$b50], @bl[$b95], @bl[$b99], $mx / 1000, $mx % 1000);
-      }
-      $mk = @iv_max_k;
-      $kl = has_key(@kname, $mk) ? @kname[$mk] : "?";
-      if (@iv_max_h > 0) {
-        printf("  slowest: %d.%dms  h%d %s  %s\n",
-               $mx / 1000, ($mx % 1000) / 100, @iv_max_h, $kl, @iv_max_q);
-      } else {
-        printf("  slowest: %d.%dms  %s  %s\n",
-               $mx / 1000, ($mx % 1000) / 100, $kl, @iv_max_q);
-      }
-      @iv_max_us = (uint64)0;
-    }
-
-    if ($d_fn > 0) {
-      printf("top fns  (self ms | incl ms |   calls | function)\n");
-      for ($row : 0..5) {
-        $best = (uint64)0;
-        $found = 0;
-        for ($kv : @iv_fn_ex) {
-          if ($found == 0 || $kv.1 > $best) {
-            $best = (uint64)$kv.1;
-            @top_fn = $kv.0;
-            $found = 1;
-          }
-        }
-        if ($found) {
-          $f = @top_fn;
-          $in = (uint64)@iv_fn_in[$f];
-          printf("         %5d.%dms | %5d.%dms | %7d | %s\n",
-                 $best / 1000, ($best % 1000) / 100,
-                 $in / 1000, ($in % 1000) / 100, (uint64)@iv_fn_c[$f], $f);
-          $x = delete(@iv_fn_ex, $f);
-        }
-      }
-      clear(@iv_fn_ex); clear(@iv_fn_in); clear(@iv_fn_c);
-    }
-
-    if ($d_hg > 0) {
-      $hb = @dacc[0];
-      printf("heap     +%d.%dMB (%d events: %d small, %d large)  heap now %d.%dMB\n",
-             $hb / 1048576, (($hb % 1048576) * 10) / 1048576,
-             $d_hg, @dcnt[3], @dcnt[4],
-             @hg_tot / 1048576, ((@hg_tot % 1048576) * 10) / 1048576);
-    }
-
-    if ($d_err > 0) {
-      printf("errors   %d raised  latest: '%s in %s\n", $d_err, @last_err, @last_err_fn);
-    }
-
-    if ($d_dec > 0) {
-      $du = @dacc[2];
-      printf("decodes  %d (%d WHOLE)  %d lanes  %d.%dms\n",
-             $d_dec, @dcnt[7], @dacc[1], $du / 1000, ($du % 1000) / 100);
-    }
-
-    if ($d_tk > 0) {
-      $slots = (uint64)(@max_slot + 1);
-      $pct10 = (@dacc[3] * 1000) / ($slots * 2000000);
-      if ($pct10 > 1000) { $pct10 = (uint64)1000; }
-      printf("pool     %d slots  busy %d.%d%%  %d tasks (%d/s)\n",
-             $slots, $pct10 / 10, $pct10 % 10, $d_tk, $d_tk / 2);
-    }
-  }
+  if ($b > 0) { printf("doors    %d -N! calls  %d us\n", $b, (uint64)@bns / 1000); }
+  if ($l > 0) { printf("locks    %d waits  %d us\n", $l, (uint64)@lns / 1000); }
+  zero(@en); zero(@ens); @emax = (uint64)0; clear(@fn_us); zero(@fc); zero(@hkb); zero(@hn); zero(@er);
+  zero(@dn); zero(@dl); zero(@dw); zero(@tn); zero(@tns); zero(@bn); zero(@bns); zero(@ln); zero(@lns);
 }
-
 END
 {
-  $el_ms = elapsed / 1000000;
-  if ($el_ms == 0) { $el_ms = 1; }
-  $t_ev = (uint64)@cnt[0]; $t_fn = (uint64)@cnt[1]; $t_hg = (uint64)@cnt[2];
-  $t_err = (uint64)@cnt[5]; $t_dec = (uint64)@cnt[6]; $t_tk = (uint64)@cnt[8];
-
-  // Idle session (no event of any family seen): print nothing at all.
-  if ($t_ev + $t_fn + $t_hg + $t_err + $t_dec + $t_tk > 0) {
-    printf("\n== Session summary (%d.%ds) ==============================================\n",
-           $el_ms / 1000, ($el_ms % 1000) / 100);
-    if ($t_ev > 0) {
-      $sn = (uint64)0;
-      for ($i : 0..22) { $sn += (uint64)@ebkt[$i]; }
-      $t50 = ($sn + 1) / 2;
-      $t95 = ($sn * 95 + 99) / 100;
-      $t99 = ($sn * 99 + 99) / 100;
-      $cum = (uint64)0;
-      $b50 = 21; $b95 = 21; $b99 = 21;
-      $g50 = 0;  $g95 = 0;  $g99 = 0;
-      for ($i : 0..22) {
-        $cum += (uint64)@ebkt[$i];
-        if (!$g50 && $cum >= $t50) { $b50 = $i; $g50 = 1; }
-        if (!$g95 && $cum >= $t95) { $b95 = $i; $g95 = 1; }
-        if (!$g99 && $cum >= $t99) { $b99 = $i; $g99 = 1; }
-      }
-      $r10 = ($t_ev * 10000) / $el_ms;
-      $mx = @ses_max_us;
-      printf("evals    %d (%d.%d/s)  p50 %s  p95 %s  p99 %s  max %d.%03dms\n",
-             $t_ev, $r10 / 10, $r10 % 10, @bl[$b50], @bl[$b95], @bl[$b99],
-             $mx / 1000, $mx % 1000);
-      $sk = @ses_max_k;
-      $sl = has_key(@kname, $sk) ? @kname[$sk] : "?";
-      if (@ses_max_h > 0) {
-        printf("  slowest: %d.%dms  h%d %s  %s\n",
-               $mx / 1000, ($mx % 1000) / 100, @ses_max_h, $sl, @ses_max_q);
-      } else {
-        printf("  slowest: %d.%dms  %s  %s\n",
-               $mx / 1000, ($mx % 1000) / 100, $sl, @ses_max_q);
-      }
-    }
-
-    if ($t_fn > 0) {
-      printf("\nTop q functions by self time (of %d calls):\n", $t_fn);
-      printf("   #    CALLS   SELF MS   INCL MS  FUNCTION\n");
-      for ($rank : 0..10) {
-        $best = (uint64)0;
-        $found = 0;
-        for ($kv : @tot_fn_ex) {
-          if ($found == 0 || $kv.1 > $best) {
-            $best = (uint64)$kv.1;
-            @top_fn = $kv.0;
-            $found = 1;
-          }
-        }
-        if ($found) {
-          $f = @top_fn;
-          $in = (uint64)@tot_fn_in[$f];
-          printf("  %2d %8d  %6d.%d  %6d.%d  %s\n",
-                 $rank + 1, (uint64)@tot_fn_c[$f], $best / 1000, ($best % 1000) / 100,
-                 $in / 1000, ($in % 1000) / 100, $f);
-          $x = delete(@tot_fn_ex, $f);
-        }
-      }
-    }
-
-    if ($t_hg > 0) {
-      $hb = (uint64)@acc[0];
-      printf("\nheap     +%d.%dMB across %d growths (%d small, %d large); latest total %d.%dMB\n",
-             $hb / 1048576, (($hb % 1048576) * 10) / 1048576,
-             $t_hg, (uint64)@cnt[3], (uint64)@cnt[4],
-             @hg_tot / 1048576, ((@hg_tot % 1048576) * 10) / 1048576);
-    }
-    if ($t_err > 0) {
-      printf("errors   %d raised  latest: '%s in %s\n", $t_err, @last_err, @last_err_fn);
-    }
-    if ($t_dec > 0) {
-      $du = (uint64)@acc[2];
-      printf("decodes  %d (%d WHOLE)  %d lanes  %d.%dms thread-time\n",
-             $t_dec, (uint64)@cnt[7], (uint64)@acc[1], $du / 1000, ($du % 1000) / 100);
-    }
-    if ($t_tk > 0) {
-      $slots = (uint64)(@max_slot + 1);
-      $pct10 = (uint64)@acc[3] / ($slots * $el_ms);
-      if ($pct10 > 1000) { $pct10 = (uint64)1000; }
-      printf("pool     %d slots  %d tasks  avg busy %d.%d%%\n",
-             $slots, $t_tk, $pct10 / 10, $pct10 % 10);
-    }
-  }
-
-  // The latest top-level eval, if it has no done (its start is still in
-  // @et0) and is over 50 ms old: still running, or L exited inside it (a
-  // line that ends L fires no eval__done). One key read, no map walk: a
-  // walk over @et0 here made END too complex for the verifier.
-  $ut = @ut;
-  if (has_key(@et0, ($ut, 1))) {
-    $ua = (int64)nsecs - (int64)@et0[$ut, 1];
-    if ($ua > 50000000) {
-      $uu = (uint64)$ua / 1000;
-      if ($t_ev + $t_fn + $t_hg + $t_err + $t_dec + $t_tk == 0) {
-        printf("\n== Session summary (%d.%ds) ==============================================\n",
-               $el_ms / 1000, ($el_ms % 1000) / 100);
-      }
-      $ok = @ek[$ut, 1];
-      $ol = has_key(@kname, $ok) ? @kname[$ok] : "?";
-      printf("\nUnfinished at stop (still running, or L exited inside it): %d.%dms  %s  tid %d  %s\n",
-             $uu / 1000, ($uu % 1000) / 100, $ol, $ut, @et[$ut, 1]);
-    }
-  }
-
-  clear(@kname); clear(@bl); clear(@ed); clear(@ek); clear(@et0); clear(@et);
-  clear(@ut);
-  clear(@ebkt); clear(@pebkt); clear(@ib);
-  clear(@cnt); clear(@acc); clear(@p_cnt); clear(@p_acc); clear(@dcnt); clear(@dacc);
-  clear(@iv_max_us); clear(@iv_max_h); clear(@iv_max_k); clear(@iv_max_q);
-  clear(@ses_max_us); clear(@ses_max_h); clear(@ses_max_k); clear(@ses_max_q);
-  clear(@fd); clear(@ft0); clear(@fch); clear(@fn); clear(@uf); clear(@pu);
-  clear(@iv_fn_c); clear(@iv_fn_ex); clear(@iv_fn_in);
-  clear(@tot_fn_c); clear(@tot_fn_ex); clear(@tot_fn_in); clear(@top_fn);
-  clear(@hg_tot); clear(@last_err); clear(@last_err_fn);
-  clear(@dd); clear(@dt0); clear(@dl); clear(@dw);
-  clear(@tt0); clear(@max_slot);
+  printf("\n== Session: %d evals\n", (uint64)@s_evals);
+  printf("Your q functions, by inclusive us\n"); print(@s_fn_us, 10, 1000);
+  printf("Heap grown (KB), by q stack\n"); print(@s_heap_kb_by_qstack, 5);
+  printf("Errors, by text and q stack\n"); print(@s_errors, 10);
+  clear(@en); clear(@ens); clear(@emax); clear(@eq); clear(@fn_us); clear(@fc); clear(@hkb); clear(@hn); clear(@hmb);
+  clear(@hq); clear(@er); clear(@ee); clear(@eqs); clear(@dn); clear(@dl); clear(@dw); clear(@tn); clear(@tns);
+  clear(@ns); clear(@bn); clear(@bns); clear(@ln); clear(@lns); clear(@s_evals); clear(@s_fn_us);
+  clear(@s_heap_kb_by_qstack); clear(@s_errors);
 }

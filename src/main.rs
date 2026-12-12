@@ -11,23 +11,25 @@ const PIN: &str = include_str!("../BPFTRACE"); type V3 = (u32, u32, u32);       
 const CACHE: &str = "/var/cache/ltrace";                                        // root-owned extracted cache
 const AP: &str = "squashfs-root/AppRun";                                        // extracted AppImage runner
 fn mn() -> V3 { parse_ver(pin("version")).expect("pin") }                       // floor = the pinned tracer version
-const FAM: &str = "eval function load read decode task lock heap error mark";   // 10 public LPT families
+const FAM: &str = concat!("eval function load read decode task lock ",          // 11 public LPT families:
+ "heap error mark bang");                                                       // bang (-N! doors) is new in n21
 macro_rules! recipes { ($(($n:expr,$s:expr,$d:expr),)*) => { &[$(($n,           // closed registry: name,
  concat!("recipes/", $s, ".bt"), $d, include_str!(concat!("../recipes/",        // recipes/STEM.bt, desc,
- $s, ".bt"))),)*] }; } const REC: &[Rec] = recipes![                            // embedded body; 10 recipes
-("top","top","live 2s overview: evals, fns, heap, errors, decodes, pool"),      // live 2s dashboard
-("evals","eval_latency","which queries are slow (>50ms) and eval p50/p95/p99"), // slow > 50 ms + percentiles
-("clients","workload","who is loading L: evals/s, busy %, sample by handle"),   // stem workload still works
+ $s, ".bt"))),)*] }; } const REC: &[Rec] = recipes![                            // embedded body; 11 recipes
+("top","top","live 2s overview: evals, fns, heap, errors, pool, doors"),        // live 2s dashboard
+("evals","eval_latency","which queries are slow (>50ms), latency by kind"),     // slow > 50 ms + histogram
+("clients","workload","who is loading L: evals/s, busy ms, share by source"),   // stem workload still works
 ("calls","function_time",                                                       // q lambda self/incl time
- "which q functions eat time: self/incl ms, calls, avg, max"),                  // old calls + slow merged
-("heap","heap","is memory growing: live MB/s and top growing fns/evals"),       // chunks + large blocks
+ "which q functions eat time: self/incl us, calls, max"),                       // old calls + slow merged
+("heap","heap","is memory growing: KB/s, by q stack and eval"),                 // heap__grow carries qstack
 ("decodes","decodes",                                                           // compressed-column decodes
- "compressed column decodes by type/codec; flags whole cols"),                  // whole columns alerted
+ "compressed column decodes by codec; flags whole cols"),                       // whole columns alerted
 ("errors","errors",                                                             // raised + swallowed errors
- "hidden or storming errors (trapped too), by error/fn/eval"),                  // first-seen + 5s rate
-("files","files","where \\l loads (self/incl) and column reads spend time"),    // \l loads and file reads
-("pool","pool","is the -s N pool busy or skewed: slot %, skew, task p95"),      // worker pool busy and skew
-("locks","locks","internal lock contention: waits, ms, p99 by lock name"),];    // zero cost when uncontended
+ "hidden or storming errors (trapped too), by q stack"),                        // first-seen + 5s rate
+("files","files","where \\l loads (self/incl) and file reads spend time"),      // \l loads and file reads
+("pool","pool","is the -s N pool busy or skewed: busy %, skew, tasks"),         // worker pool busy and skew
+("locks","locks","internal lock contention: waits, us, lock + q stack"),        // zero cost when uncontended
+("bangs","bangs","which -N! doors are hot or slow, by door and q fn"),];        // bang__start/done, n21+
 #[derive(Debug, PartialEq, Eq)] enum Cmd { Help(Option<String>), Ver,           // parsed CLI subcommand
  Setup(bool, Option<String>), List(Option<u32>, bool),                          // check-only + FILE; probes
  Run(Option<u32>, String, Option<u32>) }                                        // PID, recipe or FILE.bt, SEC
@@ -42,6 +44,9 @@ fn chm(p: &Path, m: u32) -> Res {                                               
  er(fs::set_permissions(p, Permissions::from_mode(m)), "chmod") }               // override process umask
 fn is_pub(nm: &str) -> bool {                                                   // true iff public LPT probe
  FAM.split(' ').any(|f| f == nm.split_once("__").map_or(nm, |x| x.0)) }         // family prefix before "__"
+fn abi(ps: &BTreeSet<String>) -> Res { ps.contains("bang__start").then_some(()) // probe ABI gate: an n21+ L
+ .ok_or_else(|| concat!("this ltrace needs an L with the new probe ABI (n21 ",  // has l:bang__start; refuse
+ "or later); for lv4-beta-20261210-2 and earlier use ltrace 0.2.0").into()) }   // an older L, name 0.2.0
 fn is_root() -> bool { rd("/proc/self/status").is_some_and(|s| s.lines().any(   // euid == 0 without unsafe
  |l| l.starts_with("Uid:") && l.split_whitespace().nth(2) == Some("0"))) }      // Uid: real EFF saved fs
 fn pin(k: &str) -> &'static str { PIN.lines().find_map(|l| { let mut w =        // parse key from BPFTRACE pin
@@ -197,8 +202,10 @@ const CHECKS: &[Chk] = &[("os+arch",                                            
  ("cache", concat!("sudo chown -R root:root /var/cache/ltrace && sudo ",        // 7. root-owned cache
   "chmod -R go-w /var/cache/ltrace"), || chk_c(true).map(|m| match m {          // exact repair command
   0 => "no cache yet".into(), m => format!("{CACHE} mode {:o}", m & 0o777) })), // absent is fine
- ("L", "", || match pick_l(None) { Ok((p, ps)) => Ok(format!(                   // 8. advisory: a target L
-  "pid {p} ({} public probes)", ps.iter().filter(|s| is_pub(s)).count())),      // 17 on a current L
+ ("L", "", || match pick_l(None) { Ok((p, ps)) => { let a = abi(&ps).is_ok();   // 8. advisory: a target L,
+  let m = format!("pid {p} ({} public probes, probe ABI {})", ps.iter().filter( // its public probes (19 on
+  |s| is_pub(s)).count(), if a { "n21+" } else { "old: use ltrace 0.2.0" });    // n21+) and its probe ABI;
+  if a { Ok(m) } else { Err(m) } }                                              // an old ABI only WARNs
   Err(e) if e.starts_with("several") => Err("several; pass a PID".into()),      // ambiguous target
   Err(_) if !is_root() => Err("none visible without root".into()),              // others' exe needs root
   Err(_) => Err("none running (start L, or pass its PID: .z.i)".into()) })];    // nothing to attach to
@@ -271,7 +278,7 @@ fn run(av: &[&str]) -> Res<ExitCode> { let mut so = std::io::stdout();          
    if Path::new(&nm).exists() { er(fs::read_to_string(&nm), &nm) } else {       // custom .bt file on disk
     help_all(&mut std::io::stderr());                                           // unknown: usage on stderr
     Err(format!("unknown recipe or file '{nm}'")) }, |r| Ok(r.3.into()))?;      // embedded recipe text
-   let ((bt, _), (p, _)) = (find_bt()?, pick_l(pd)?);                           // gate tracer, then locate L
+   let ((bt, _), (p, ps)) = (find_bt()?, pick_l(pd)?); abi(&ps)?;               // gate tracer, locate L, ABI
    let pg = bd.replace("L_BIN", &format!("/proc/{p}/exe"));                     // bind the memfd exe
    let dr = sec.map_or_else(String::new, |s| format!(" for {s}s"));             // optional time-box suffix
    eprintln!("ltrace: {nm} on L {p}{dr}; Ctrl-C stops and prints");             // run banner on stderr
@@ -312,7 +319,7 @@ fn main() -> ExitCode { let av: Vec<_> = std::env::args().skip(1).collect();    
   assert!(help_rec("evals", &mut o).is_ok()                                     // known recipe prints
    && String::from_utf8_lossy(&o).lines().all(|l| l.len() <= 80)                // in 80 cols, from
    && o.starts_with(b"evals (recipes/eval_latency.bt)\nasks: Which"));          // its .bt header
-  assert!(help_rec("nope", &mut o).unwrap_err().contains("top, evals")); }      // unknown lists names
+  assert!(help_rec("nope", &mut o).unwrap_err().contains("locks, bangs")); }    // unknown lists names
  #[test] fn note_walker_keeps_only_complete_l_provider_probes() {               // ELF SHT_NOTE walker
   let (mut b, mut gt) = (Vec::new(), BTreeSet::new());                          // hand-built SHT_NOTE blob
   let mut add = |pv: &[u8], pr: &[u8]| { let mut d = vec![0; 24];               // append one stapsdt note
@@ -322,12 +329,14 @@ fn main() -> ExitCode { let av: Vec<_> = std::env::args().skip(1).collect();    
   add(b"ll", b"x"); add(b"l", b"error"); add(b"l", b"eval__start");             // foreign + two valid l notes
   b.extend([8,0,0,0,40,0,0,0,3,0,0,0,b's',b't']); walk_notes(&b, &mut gt);      // truncated note + walk
   assert_eq!(gt, ["error", "eval__start"].map(str::to_owned).into()); }         // foreign + truncated dropped
- #[test] fn family_filter_accepts_all_seventeen_public_probes_only() {          // FAM public filter
-  let mut p = concat!("eval__start eval__done function__entry ",                // eval + function
+ #[test] fn family_filter_accepts_nineteen_public_probes_and_gates_abi() {      // FAM public filter + abi
+  let p: BTreeSet<String> = concat!("eval__start eval__done function__entry ",  // eval + function
    "function__return load__start load__done read__start read__done ",           // function + load + read
    "decode__start decode__done task__start task__done lock__wait__start ",      // decode + task + lock
-   "lock__wait__done heap__grow error mark").split(' ');                        // lock + heap + error + mark
-  assert!(p.clone().count()==17 && p.all(is_pub) && !is_pub("wt_rng_slice")); } // all 17 only, hide internal
+   "lock__wait__done heap__grow error mark bang__start bang__done").split(' ')  // lock, heap, error, mark,
+   .map(str::to_owned).collect(); assert!(p.len() == 19 && abi(&p).is_ok()      // bang: all 19, the n21 set
+   && p.iter().all(|s| is_pub(s)) && !is_pub("wt_rng_slice")                    // passes the gate, internal
+   && abi(&[].into()).unwrap_err().contains("ltrace 0.2.0")); }                 // hidden, an old L refused
  #[test] fn recipe_table_is_unique_with_headers_and_fits_sixty_chars() {        // REC + pin invariants
   let mut ns = BTreeSet::new(); assert!(pin("sha256").len() == 64               // unique set + hex sha256 pin
    && pin("version").starts_with('v') && pin("url").starts_with("https://"));   // version + url pin keys

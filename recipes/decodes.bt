@@ -1,285 +1,56 @@
-// ASKS: Which evals decompress columns, and do they realise whole ones?
-// READ: WHOLE line per whole column >=1000 lanes; Ctrl-C: sites, types
-// COST: Moderate-high: decode__*, eval__*, function__*; time-box.
-// decodes.bt - Is L decompressing columns it shouldn't (especially whole columns)?
-//
-// Answers: Which queries and functions force L to realise compressed columns
-//   into plain values, whether they decode a small window or the WHOLE column,
-//   what column type and codec layout were decoded, how many lanes, and how long
-//   it took.
-// Output:  Silent when no decodes happen. Prints a live WHOLE alert immediately
-//   for any whole-column decode of >= 1000 lanes (skipping tiny startup metadata),
-//   plus a 1-line summary every 5s of decode activity. On Ctrl-C, prints Top 10
-//   decode sites (by lanes) and a breakdown by column type (long, float, sym, ...).
-//   Note: decode-start also fires if L declines a window (very short time on many
-//   lanes); tile-at-a-time compressed kernels fire nothing here.
-// Cost:    MODERATE-HIGH - attaches decode__*, eval__*, and function__*. Time-box
-//   on function-heavy servers (e.g. `sudo ./ltrace decodes 15`).
-// Tune:    Edit `1000` (min lanes for live WHOLE alert) or `interval:s:5` below.
-// Run:     sudo ./ltrace [PID] decodes [SECONDS]
-
-config = {
-  max_strlen = 64;
-  on_stack_limit = 16;
-}
-
-BEGIN
-{
-  @tname[1]  = "bool";  @tname[2]  = "guid";  @tname[4]  = "byte";
-  @tname[5]  = "short"; @tname[6]  = "int";   @tname[7]  = "long";
-  @tname[8]  = "real";  @tname[9]  = "float"; @tname[10] = "char";
-  @tname[11] = "sym";   @tname[12] = "ts";    @tname[13] = "month";
-  @tname[14] = "date";  @tname[15] = "dt";    @tname[16] = "tspan";
-  @tname[17] = "min";   @tname[18] = "sec";   @tname[19] = "time";
-  @tname[20] = "enum";
-  // Codec label keys: numeric ramp=0, packed modes 1/4/5/6, sym=100+ly, bool=200+ly
-  @cname[0]   = "ramp";   @cname[1]   = "frame";  @cname[4]   = "raw";
-  @cname[5]   = "mixed";  @cname[6]   = "delta";
-  @cname[100] = "const";  @cname[101] = "direct"; @cname[102] = "dict";
-  @cname[200] = "topo";   @cname[201] = "bits";
-  @pq = "(startup)"; @pu = "top level";
-  @p_n = (uint64)0; @p_w = (uint64)0; @p_l = (uint64)0; @p_us = (uint64)0;
-  // Seed the per-CPU keys that interval/END read (zero contribution), so no
-  // read ever misses a key: the totals, and every type slot END loops over.
-  @tot_n = sum((uint64)0); @tot_w = sum((uint64)0);
-  @tot_l = sum((uint64)0); @tot_us = sum((uint64)0);
-  for ($t : 1..21) { @ty_n[$t] = sum((uint64)0); }
-}
-
+// ASKS: Which compressed columns does L decode, and which whole?
+// READ: WHOLE line per whole column: codec, lanes, us, q stack, eval.
+// COST: High on coded data: decode__done per window; time-box it.
+// decodes.bt - did L decompress a column, where, and was it the WHOLE one?
+// decode__done (codec, dur_ns, count, total, qstack): codec is family:layout
+// [:mode][:width]b ("sym:dict:2b", "num:packed:frame:8b", "num:affine");
+// count = total is the whole column. A small window is what an on-codes
+// algorithm reads by design; a whole column (>= 1000 lanes here) was
+// materialised. It also fires when the decoder declines a window, so counts
+// are an upper bound; one begun before attach (dur_ns 0) is skipped. The
+// eval is kept from eval__start/done by thread and depth; a worker shows
+// the main thread's. Silent when nothing decodes: a WHOLE line (the first 20
+// per 5 s, then a count), a 5 s line; at stop the time by codec (us), lanes
+// by codec, and whole columns by codec, q stack and eval.
+// Tune: 1000 (lanes), interval:s:5.  Run: sudo ./ltrace [PID] decodes [SEC]
+config = { max_strlen = 1024; on_stack_limit = 16; }   // a qstack is <= 255 B; 256 or 512 here: 0.27.1 emits a bad ELF
+BEGIN { @dn = count(); zero(@dn); @dl = sum((uint64)0); }   // read in kernel: exist from the start
 usdt:L_BIN:l:eval__start
 {
-  $d = @ed[tid] + 1;
-  @ed[tid] = $d;
-  $p = arg2 & 0x3ffffffffffffff;
-  if (arg1 == 5) {
-    @et[tid, $d] = ".z.ts";
-  } else if (arg2 != 0 && (arg2 >> 58) == 0) {
-    $kt = *(int16*)($p - 28);
-    if ($kt == 10) {
-      $n = *(int64*)($p - 24);
-      if ($n > 58) { $n = 58; }
-      if ($n < 0) { $n = 0; }
-      @et[tid, $d] = str($p, $n + 1);
-    } else if ($kt == 0 && *(int64*)($p - 24) > 0) {
-      $e0 = *(uint64*)$p;
-      $ep = (int64)($e0 & 0x3ffffffffffffff);
-      if ($e0 != 0 && ($e0 >> 58) == 0 && *(int16*)($ep - 28) == 10) {
-        $n = *(int64*)($ep - 24);
-        if ($n > 58) { $n = 58; }
-        if ($n < 0) { $n = 0; }
-        @et[tid, $d] = str($ep, $n + 1);
-      } else if (($e0 >> 58) == 11) {
-        @et[tid, $d] = str($ep);   // (`upd;`t;x): the function's name
-      } else {
-        @et[tid, $d] = "(ipc list)";
-      }
-    } else {
-      @et[tid, $d] = "(non-text)";
-    }
-  } else {
-    @et[tid, $d] = "(atom)";
-  }
-  if (tid == pid) { @pq = @et[tid, $d]; }
+  $d = @ed[tid] + 1; @ed[tid] = $d; @q[tid, $d] = str(arg0, 61);
+  if (tid == pid) { @pq = @q[tid, $d]; }
 }
-
 usdt:L_BIN:l:eval__done
 /@ed[tid] > 0/
 {
-  $d = @ed[tid];
-  $x = delete(@et, (tid, $d));
-  $d = $d - 1;
-  @ed[tid] = $d;
-  if (tid == pid) { @pq = $d > 0 ? @et[tid, $d] : "(no eval)"; }
+  $d = @ed[tid]; $x = delete(@q, (tid, $d)); $d = $d - 1; @ed[tid] = $d;
+  if (tid == pid) { @pq = $d > 0 ? @q[tid, $d] : "(no evaluation)"; }   // the main thread's evaluation again
 }
-
-usdt:L_BIN:l:function__entry
-{
-  $d = @fd[tid] + 1;
-  @fd[tid] = $d;
-  $p = (int64)(*(uint64*)arg0 & 0x3ffffffffffffff);
-  $n = *(int64*)($p - 24);
-  if ($n > 0 && $n < 4096) {
-    $t = (int64)(*(uint64*)($p + 8 * ($n - 1)) & 0x3ffffffffffffff);
-    $k = *(int64*)($t - 24);
-    if ($k > 48) { $k = 48; }
-    if ($k < 0) { $k = 0; }
-    @fn[tid, $d] = str($t, $k + 1);
-  } else {
-    @fn[tid, $d] = "?";
-  }
-  if (strncmp(@fn[tid, $d], "k)", 2) == 0) {
-    @uf[tid, $d] = $d > 1 ? @uf[tid, $d - 1] : "top level";
-  } else {
-    @uf[tid, $d] = @fn[tid, $d];
-  }
-  if (tid == pid) { @pu = @uf[tid, $d]; }
-}
-
-usdt:L_BIN:l:function__return
-/@fd[tid] > 0/
-{
-  $d = @fd[tid];
-  $x = delete(@fn, (tid, $d));
-  $x = delete(@uf, (tid, $d));
-  $d = $d - 1;
-  @fd[tid] = $d;
-  if (tid == pid) { @pu = $d > 0 ? @uf[tid, $d] : "top level"; }
-}
-
-usdt:L_BIN:l:decode__start
-{
-  $d = @dd[tid] + 1;
-  @dd[tid] = $d;
-  @dt0[tid, $d] = nsecs;
-  $tot = *(int64*)(arg0 + 32);
-  @dlanes[tid, $d] = arg2 > 0 ? (uint64)arg2 : (uint64)0;
-  @dwhole[tid, $d] = (arg1 == 0 && arg2 == $tot) ? 1 : 0;
-  $main = tid == pid;
-  @de[tid, $d] = $main ? (@ed[tid] > 0 ? @et[tid, @ed[tid]] : "(startup)") : @pq;
-  @df[tid, $d] = @fd[tid] > 0 ? @uf[tid, @fd[tid]] : ($main ? "top level" : @pu);
-}
-
 usdt:L_BIN:l:decode__done
-/@dd[tid] > 0/
+/arg1 > 0/
 {
-  $d = @dd[tid];
-  $ns = (int64)nsecs - (int64)@dt0[tid, $d];
-  if ($ns < 0) { $ns = 0; }
-  $us = (uint64)$ns / 1000;
-  $lanes = @dlanes[tid, $d];
-  $whole = $lanes >= 1000 ? @dwhole[tid, $d] : 0;   // WHOLE: >= 1000 lanes
-  $q = @de[tid, $d];
-  $f = @df[tid, $d];
-
-  $ty = (int64)(*(int16*)(arg0 + 40));
-  $ly = (int64)(*(uint8*)(arg0 + 42));
-  $md = (int64)(*(uint8*)(arg0 + 43));
-  $ty_k = ($ty >= 20 && $ty <= 76) ? 20 : $ty;
-  $ck = $ty_k == 11 ? (100 + $ly) : ($ty_k == 1 ? (200 + $ly) : ($ly == 0 ? 0 : $md));
-
-  // Live alert on non-trivial WHOLE COLUMN decodes (>= 1000 lanes)
-  if ($whole) {
-    $tn = has_key(@tname, $ty_k) ? @tname[$ty_k] : "?";
-    $cn = has_key(@cname, $ck) ? @cname[$ck] : "packed";
-    @wl = @wl + 1;   // at most 20 WHOLE lines per 5 s; the rest are counted
-    if (@wl > 20) {
-    } else if ($us >= 1000) {
-      printf("%s  WHOLE  %5d.%dms  %s/%-6s  %9d lanes  %-6s  in %-20s  eval: %s\n",
-             strftime("%H:%M:%S", nsecs),
-             $us / 1000, ($us % 1000) / 100, $tn, $cn, $lanes,
-             tid == pid ? "main" : "worker", $f, $q);
-    } else {
-      printf("%s  WHOLE  %6dus   %s/%-6s  %9d lanes  %-6s  in %-20s  eval: %s\n",
-             strftime("%H:%M:%S", nsecs), $us, $tn, $cn, $lanes,
-             tid == pid ? "main" : "worker", $f, $q);
+  $main = tid == pid; $us = (uint64)arg1 / 1000; $c = str(arg0, 32);   // the codec, read once
+  $q = $main ? (@ed[tid] > 0 ? @q[tid, @ed[tid]] : "(no evaluation)") : @pq;
+  @dn = count(); @dl = sum((uint64)arg2); @decode_us[$c] = hist($us); @lanes[$c] = sum((uint64)arg2);
+  if (arg2 == arg3 && arg3 >= 1000) {
+    $s = str(arg4, 256); @wl = @wl + 1; @whole[$c, $s, $q] = count();
+    if (@wl <= 20) {
+      printf("%s  WHOLE  %s  %d lanes  %d us  %s  in %s  eval: %s\n", strftime("%H:%M:%S", nsecs), $c, arg3, $us,
+             $main ? "main" : "worker", $s, $q);
     }
   }
-
-  @tot_n = sum((uint64)1);
-  // Window and small decodes write a zero contribution to the WHOLE maps so END's
-  // per-site and per-type WHOLE reads always find the key.
-  if ($whole) { @tot_w = sum((uint64)1); @src_w[$q, $f] = sum((uint64)1); @ty_w[$ty_k] = sum((uint64)1); }
-  else        { @src_w[$q, $f] = sum((uint64)0); @ty_w[$ty_k] = sum((uint64)0); }
-  @tot_l = sum($lanes);
-  @tot_us = sum($us);
-  @src_n[$q, $f] = count();
-  @src_l[$q, $f] = sum($lanes);
-  @src_us[$q, $f] = sum($us);
-  @ty_n[$ty_k] = sum((uint64)1);
-  @ty_l[$ty_k] = sum($lanes);
-  @ty_us[$ty_k] = sum($us);
-
-  $x = delete(@dt0, (tid, $d));
-  $x = delete(@dlanes, (tid, $d));
-  $x = delete(@dwhole, (tid, $d));
-  $x = delete(@de, (tid, $d));
-  $x = delete(@df, (tid, $d));
-  @dd[tid] = $d - 1;
 }
-
 interval:s:5
 {
-  $cn = (int64)@tot_n;   $pn = (int64)@p_n;
-  $dn = $cn > $pn ? (uint64)($cn - $pn) : (uint64)0;   @p_n = (uint64)$cn;
-  $cw = (int64)@tot_w;   $pw = (int64)@p_w;
-  $dw = $cw > $pw ? (uint64)($cw - $pw) : (uint64)0;   @p_w = (uint64)$cw;
-  $cl = (int64)@tot_l;   $pl = (int64)@p_l;
-  $dl = $cl > $pl ? (uint64)($cl - $pl) : (uint64)0;   @p_l = (uint64)$cl;
-  $cu = (int64)@tot_us;  $pu = (int64)@p_us;
-  $du = $cu > $pu ? (uint64)($cu - $pu) : (uint64)0;   @p_us = (uint64)$cu;
-
-  if (@wl > 20) {
-    printf("%s  (+%d more WHOLE lines in these 5s)\n",
-           strftime("%H:%M:%S", nsecs), @wl - 20);
-  }
-  @wl = 0;
-  if ($dn > 0) {
-    printf("%s  decodes %d (%d WHOLE)  %d lanes  %d.%dms thread-time\n",
-           strftime("%H:%M:%S", nsecs), $dn, $dw, $dl, $du / 1000, ($du % 1000) / 100);
-  }
+  $n = (uint64)@dn;
+  if ($n > 0) { printf("%s  decodes %d  whole %d  lanes %d\n", strftime("%H:%M:%S", nsecs), $n, @wl, (uint64)@dl); }
+  if (@wl > 20) { printf("  (+%d more WHOLE)\n", @wl - 20); }
+  zero(@dn); zero(@dl); @wl = 0;
 }
-
 END
 {
-  $el_ms = elapsed / 1000000;
-  if ($el_ms == 0) { $el_ms = 1; }
-  $tn = (uint64)@tot_n;
-  $tw = (uint64)@tot_w;
-  $tl = (uint64)@tot_l;
-  $tu = (uint64)@tot_us;
-  $twin = $tn > $tw ? (uint64)((int64)$tn - (int64)$tw) : (uint64)0;
-
-  // Idle session (no decode seen): print nothing at all.
-  if ($tn > 0) {
-    printf("\n== Compressed-column decodes (%d.%ds) ==================================\n",
-           $el_ms / 1000, ($el_ms % 1000) / 100);
-    printf("Total: %d decodes (%d WHOLE of >= 1000 lanes, %d other)  %d lanes  %d.%dms thread-time\n\n",
-           $tn, $tw, $twin, $tl, $tu / 1000, ($tu % 1000) / 100);
-    printf("Top decode sites (by lanes realised):\n");
-    printf("   #  DECODES  WHOLE        LANES   TIME MS  FUNCTION              EVAL\n");
-
-    for ($rank : 0..10) {
-      $best = (uint64)0;
-      $found = 0;
-      for ($kv : @src_l) {
-        if ($found == 0 || $kv.1 > $best) {
-          $best = (uint64)$kv.1;
-          @top_q = $kv.0.0;
-          @top_f = $kv.0.1;
-          $found = 1;
-        }
-      }
-      if ($found) {
-        $q = @top_q;
-        $f = @top_f;
-        $du = (uint64)@src_us[$q, $f];
-        printf("  %2d  %7d  %5d  %11d  %6d.%d  %-20s  %s\n",
-               $rank + 1, (uint64)@src_n[$q, $f], (uint64)@src_w[$q, $f], $best,
-               $du / 1000, ($du % 1000) / 100, $f, $q);
-        $x = delete(@src_l, ($q, $f));
-      }
-    }
-
-    printf("\nBy column type:\n");
-    printf("  TYPE     DECODES  WHOLE        LANES   TIME MS\n");
-    for ($t : 1..21) {
-      $tc = (uint64)@ty_n[$t];
-      if ($tc > 0) {
-        $tyu = (uint64)@ty_us[$t];
-        $lbl = has_key(@tname, $t) ? @tname[$t] : "?";
-        printf("  %-7s  %7d  %5d  %11d  %6d.%d\n",
-               $lbl, $tc, (uint64)@ty_w[$t], (uint64)@ty_l[$t], $tyu / 1000, ($tyu % 1000) / 100);
-      }
-    }
-    printf("\nNote: time is summed thread-time; very short times on large windows may be declined.\n");
-  }
-
-  clear(@tname); clear(@cname); clear(@ed); clear(@et); clear(@pq);
-  clear(@fd); clear(@fn); clear(@uf); clear(@pu);
-  clear(@dd); clear(@dt0); clear(@dlanes); clear(@dwhole); clear(@de); clear(@df);
-  clear(@wl); clear(@tot_n); clear(@tot_w); clear(@tot_l); clear(@tot_us);
-  clear(@p_n); clear(@p_w); clear(@p_l); clear(@p_us);
-  clear(@src_n); clear(@src_w); clear(@src_l); clear(@src_us);
-  clear(@ty_n); clear(@ty_w); clear(@ty_l); clear(@ty_us);
-  clear(@top_q); clear(@top_f);
+  printf("\n== Decode time (us), by codec\n"); print(@decode_us);
+  printf("\n== Lanes decoded, by codec\n"); print(@lanes);
+  printf("\n== Whole columns, by codec, q stack, eval\n"); print(@whole, 20);
+  clear(@ed); clear(@q); clear(@pq); clear(@dn); clear(@dl); clear(@wl); clear(@decode_us); clear(@lanes); clear(@whole);
 }
