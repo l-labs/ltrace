@@ -13,7 +13,7 @@
 // by eval. A re-raise fires again; startup 'q.q: No such file or directory
 // is L's optional init file, handled.
 // Tune: interval:s:5 and the / 5 below.  Run: sudo ./ltrace [PID] errors [SEC]
-config = { max_strlen = 1024; on_stack_limit = 16; }   // a qstack is <= 255 B; 256 or 512 here: 0.27.1 emits a bad ELF
+config = { print_maps_on_exit = false; max_strlen = 1024; on_stack_limit = 16; }   // a qstack is <= 255 B; 256 or 512 here: 0.27.1 emits a bad ELF
 BEGIN { @n = count(); zero(@n); }   // read in kernel: exists from the start (a never-written one warns)
 usdt:L_BIN:l:eval__start { $d = @ed[tid] + 1; @ed[tid] = $d; @et[tid, $d] = str(arg0, 64); }
 usdt:L_BIN:l:eval__done
@@ -31,13 +31,12 @@ usdt:L_BIN:l:error
 interval:s:5
 {
   $n = (uint64)@n;
-  if ($n > 0) { printf("%s  errors %d (%d/s)  latest '%s\n", strftime("%H:%M:%S", nsecs), $n, $n / 5, @last); }
-  if (@ew > 20) { printf("  (+%d more ERR)\n", @ew - 20); }
+  if ($n > 0) { printf("%s  errors %ld (%ld/s)  latest '%s\n", strftime("%H:%M:%S", nsecs), $n, $n / 5, @last); }
+  if (@ew > 20) { printf("  (+%ld more ERR)\n", @ew - 20); }
   zero(@n); @ew = 0;
 }
 END
 {
   printf("\n== Errors, by text and q stack\n"); print(@errors, 15);
   printf("\n== Errors, by text and eval\n"); print(@errors_by_eval, 15);
-  clear(@ed); clear(@et); clear(@n); clear(@ew); clear(@last); clear(@errors); clear(@errors_by_eval);
 }

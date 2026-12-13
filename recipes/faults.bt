@@ -1,0 +1,46 @@
+// ASKS: Which q functions fault memory in: new pages, mapped columns?
+// READ: Folded faults: thread;q frames (./ltrace svg); majors apart
+// COST: Low-moderate: 1 in 100 host faults sampled, every major fault
+// faults.bt - page faults by q function, as a flame graph (USE: memory).
+// A page fault stops a thread on first touch of a page: new memory (a fresh
+// vector, heap growth) or a mapped column's page. A major fault waits for the
+// disk: swap, or a page L did not read ahead. L reads a column ahead when it
+// maps it, so a cold column seldom faults major: its read is CPU time (tsa
+// run, cpu). Every 100th fault on the host is sampled and counts 100 in the
+// graph (majors among them); every major fault is also counted apart, by q
+// frames, and not drawn (the graph holds it already). Each reads the
+// thread's q frames (L_WALK). As cpu.bt, no L probe is used: a sampler
+// cannot be held by -p, so the pid is filtered here. Every 5 s: faults/s and
+// majors/s of L; at stop the majors, then the folded section.
+// Tune: software:page-faults:100, interval:s:5.  Run: sudo ./ltrace faults 10
+config = { print_maps_on_exit = false; max_map_keys = 4096; max_strlen = 64; on_stack_limit = 16; }
+BEGIN { @f = count(); @m = count(); @ft = sum((int64)0); zero(@f); zero(@m); }
+software:page-faults:100
+/pid == L_PID/
+{
+  L_WALK
+  @pf[tid == pid ? "main" : "pool", $q0, $q1, $q2, $q3, $q4, $q5, $q6] = sum(100); @ft = sum(100); @f = count();
+}
+software:major-faults:1
+/pid == L_PID/
+{
+  L_WALK
+  @major[tid == pid ? "main" : "pool", $q0, $q1, $q2] = count(); @m = count();
+}
+interval:s:5
+{
+  if ((uint64)@f + (uint64)@m > 0) {
+    printf("%s  faults %ld/s  major %ld/s\n", strftime("%H:%M:%S", nsecs), (uint64)@f * 100 / 5, (uint64)@m / 5);
+  }
+  zero(@f); zero(@m);
+}
+END
+{
+  printf("\n== Major faults (each also in the graph), by thread and innermost q frames\n"); print(@major, 20);
+  printf("\n== folded faults total %ld: page faults (1 in 100 sampled, x100), by thread, q frames\n", (int64)@ft);
+  for ($kv : @pf) {
+    printf("\x1e%ld %s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n", (int64)$kv.1, $kv.0.0,
+           $kv.0.1, $kv.0.2, $kv.0.3, $kv.0.4, $kv.0.5, $kv.0.6, $kv.0.7);
+  }
+  printf("== end\n");
+}

@@ -1,6 +1,6 @@
 // ASKS: Who loads L: which handle, console, script, http or timer?
 // READ: 5s table per source: evals, rate/s, busy ms, share %, sample.
-// COST: Low-moderate: eval__start/done only; safe to leave running.
+// COST: Low-moderate: eval__start and eval__done, two events an eval.
 // workload.bt - who is loading L, through which door, and with what? (clients)
 // A source is (kind, handle): kind 0 sync, 1 async, 2 script, 3 console,
 // 4 http, 5 timer; handle 0 for script, console and timer. eval__start only
@@ -11,7 +11,7 @@
 // of the source's slowest eval; at stop the same for the session. A closed
 // handle number may be reused by a new client.
 // Tune: interval:s:5 and the 5 below.  Run: sudo ./ltrace [PID] clients [SEC]
-config = { max_strlen = 128; on_stack_limit = 16; }
+config = { print_maps_on_exit = false; max_strlen = 128; on_stack_limit = 16; }
 BEGIN { @kn[0] = "sync"; @kn[1] = "async"; @kn[2] = "script"; @kn[3] = "console"; @kn[4] = "http"; @kn[5] = "timer";
   @tb = (uint64)0; @stb = (uint64)0; @tn = 0; @stn = 0; }
 usdt:L_BIN:l:eval__start { @ed[tid] = @ed[tid] + 1; }
@@ -21,8 +21,8 @@ usdt:L_BIN:l:eval__done
   $d = @ed[tid]; @ed[tid] = $d - 1;
   if ($d == 1 && arg1 > 0) {
     $us = (uint64)arg1 / 1000; $s = (uint64)arg2 * 8 + (uint64)arg3;   // one key: handle and kind
-    @n[$s] += 1; @us[$s] += (int64)$us; @tb = @tb + $us; @tn = @tn + 1;   // plain maps hold int64
-    @sn[$s] += 1; @sus[$s] += (int64)$us; @stb = @stb + $us; @stn = @stn + 1;
+    @n[$s] += 1; @ns[$s] += (int64)arg1; @tb = @tb + (uint64)arg1; @tn = @tn + 1;   // plain maps hold int64; ns
+    @sn[$s] += 1; @sns[$s] += (int64)arg1; @stb = @stb + (uint64)arg1; @stn = @stn + 1;
     if ($us >= @mx[$s]) { @mx[$s] = $us; @smp[$s] = str(arg0, 60); }
     if ($us >= @smx[$s]) { @smx[$s] = $us; @ssmp[$s] = str(arg0, 60); }
   }
@@ -32,23 +32,21 @@ interval:s:5
   if (@tn > 0) {
     $t = @tb > 0 ? @tb : (uint64)1;
     printf("%s  SOURCE          EVALS     /S  BUSY MS  SHARE   MAX MS  SLOWEST\n", strftime("%H:%M:%S", nsecs));
-    for ($kv : @us) {
+    for ($kv : @ns) {
       $s = $kv.0;
-      printf("  %-8s h%-5d %7d %6d %8d %5d%% %8d  %s\n", @kn[(int64)($s % 8)], $s / 8, @n[$s], (uint64)@n[$s] / 5,
-             (uint64)$kv.1 / 1000, (uint64)$kv.1 * 100 / $t, @mx[$s] / 1000, @smp[$s]);
+      printf("  %-8s h%-5ld %7ld %6ld %8ld %5ld%% %8ld  %s\n", @kn[(int64)($s % 8)], $s / 8, @n[$s], (uint64)@n[$s] / 5,
+             (uint64)$kv.1 / 1000000, (uint64)$kv.1 * 100 / $t, @mx[$s] / 1000, @smp[$s]);
     }
   }
-  clear(@n); clear(@us); clear(@mx); clear(@smp); @tb = (uint64)0; @tn = 0;
+  clear(@n); clear(@ns); clear(@mx); clear(@smp); @tb = (uint64)0; @tn = 0;
 }
 END
 {
   if (@stn > 0) { printf("\n== Session, by source\n  SOURCE          EVALS  BUSY MS  SHARE   MAX MS  SLOWEST\n"); }
   $t = @stb > 0 ? @stb : (uint64)1;
-  for ($kv : @sus) {
+  for ($kv : @sns) {
     $s = $kv.0;
-    printf("  %-8s h%-5d %7d %8d %5d%% %8d  %s\n", @kn[(int64)($s % 8)], $s / 8, @sn[$s], (uint64)$kv.1 / 1000,
+    printf("  %-8s h%-5ld %7ld %8ld %5ld%% %8ld  %s\n", @kn[(int64)($s % 8)], $s / 8, @sn[$s], (uint64)$kv.1 / 1000000,
            (uint64)$kv.1 * 100 / $t, @smx[$s] / 1000, @ssmp[$s]);
   }
-  clear(@kn); clear(@ed); clear(@n); clear(@us); clear(@tb); clear(@tn); clear(@mx); clear(@smp);
-  clear(@sn); clear(@sus); clear(@stb); clear(@stn); clear(@smx); clear(@ssmp);
 }

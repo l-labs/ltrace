@@ -1,6 +1,6 @@
 // ASKS: Where do \l loads and file or column reads spend their time?
 // READ: LOAD line: depth, incl and self ms, path; READ line over 5ms.
-// COST: Low: fires only on \l and file/column reads; safe on prod.
+// COST: Low: fires only on \l loads and file or column reads.
 // files.bt - where do \l loads and file/column reads spend their time?
 // load__done (path, dur_ns, is_err) and read__done (path, dur_ns, is_err,
 // qstack) carry their own time. load__start keeps the load depth per thread
@@ -13,10 +13,11 @@
 // missing file). dur_ns 0: began before attach, skipped. Silent when idle:
 // a LOAD line per load, a READ line per read over 5 ms (the first 20 per
 // 5 s, then a count), a 5 s read line; at stop loads by self and incl ms,
-// read latency (us), reads by path and q stack, and failures.
+// read latency (us), reads by path and q stack, failures, and the read ns
+// by q stack as a folded section (./ltrace svg draws it).
 // Tune: 5000 (us), interval:s:5 and its / 5.  Run: sudo ./ltrace [PID] files
-config = { max_strlen = 1024; on_stack_limit = 16; }   // a qstack is <= 255 B; 256 or 512 here: 0.27.1 emits a bad ELF
-BEGIN { @rn = count(); zero(@rn); @rns = sum((uint64)0); }   // read in kernel: exist from the start
+config = { print_maps_on_exit = false; max_strlen = 1024; on_stack_limit = 16; }   // a qstack is <= 255 B; 256 or 512 here: 0.27.1 emits a bad ELF
+BEGIN { @rn = count(); zero(@rn); @rns = sum((uint64)0); @all_ns = sum((uint64)0); }   // read in kernel: exist from the start
 usdt:L_BIN:l:load__start { $d = @ld[tid] + 1; @ld[tid] = $d; @lc[tid, $d] = 0; }
 usdt:L_BIN:l:load__done
 /@ld[tid] > 0/
@@ -27,7 +28,7 @@ usdt:L_BIN:l:load__done
     if ($d > 1) { @lc[tid, $d - 1] = @lc[tid, $d - 1] + $in; }
     @lw = @lw + 1; $p = str(arg0, 128);   // the path, read once; sums in ns, printed in us
     if (@lw <= 20) {
-      printf("%s  LOAD  d%d  %6d.%d ms incl  %6d.%d ms self  %s%s\n", strftime("%H:%M:%S", nsecs), $d, $iu / 1000,
+      printf("%s  LOAD  d%ld  %6ld.%ld ms incl  %6ld.%ld ms self  %s%s\n", strftime("%H:%M:%S", nsecs), $d, $iu / 1000,
              ($iu % 1000) / 100, $su / 1000, ($su % 1000) / 100, $p, arg2 == 1 ? "  (raised)" : "");
     }
     @load_self_us[$p] = sum((uint64)$self); @load_incl_us[$p] = sum((uint64)$in);
@@ -43,12 +44,12 @@ usdt:L_BIN:l:read__done
   if (arg1 > 0) {
     $us = (uint64)arg1 / 1000; $p = str(arg0, 128); $q = str(arg3, 256);   // read once; sums in ns
     @reads[$p] = count(); @read_us_by_path[$p] = sum((uint64)arg1); @reads_by_qstack[$q] = count();
-    if ($d == 1) { @rn = count(); @rns = sum((uint64)arg1); @read_us = hist($us); }
+    if ($d == 1) { @rn = count(); @rns = sum((uint64)arg1); @read_us = hist($us); @qns[$q] = sum((uint64)arg1); @all_ns = sum((uint64)arg1); }
     if (arg2 == 1) { @read_failed[$p] = count(); }
     if ($us > 5000) {
       @lw = @lw + 1;
       if (@lw <= 20) {
-        printf("%s  READ  %6d.%d ms  %s  in %s%s\n", strftime("%H:%M:%S", nsecs), $us / 1000, ($us % 1000) / 100,
+        printf("%s  READ  %6ld.%ld ms  %s  in %s%s\n", strftime("%H:%M:%S", nsecs), $us / 1000, ($us % 1000) / 100,
                $p, $q, arg2 == 1 ? "  (raised)" : "");
       }
     }
@@ -57,8 +58,8 @@ usdt:L_BIN:l:read__done
 interval:s:5
 {
   $n = (uint64)@rn;
-  if ($n > 0) { printf("%s  reads %d (%d/s)  %d us\n", strftime("%H:%M:%S", nsecs), $n, $n / 5, (uint64)@rns / 1000); }
-  if (@lw > 20) { printf("  (+%d more LOAD/READ)\n", @lw - 20); }
+  if ($n > 0) { printf("%s  reads %ld (%ld/s)  %ld us\n", strftime("%H:%M:%S", nsecs), $n, $n / 5, (uint64)@rns / 1000); }
+  if (@lw > 20) { printf("  (+%ld more LOAD/READ)\n", @lw - 20); }
   zero(@rn); zero(@rns); @lw = 0;
 }
 END
@@ -68,6 +69,7 @@ END
   printf("\n== Read latency (us, outermost reads)\n"); print(@read_us);
   printf("\n== Reads, by total us, count and q stack\n"); print(@read_us_by_path, 15, 1000); print(@reads, 15);
   print(@reads_by_qstack, 10); print(@read_failed);
-  clear(@ld); clear(@lc); clear(@rd); clear(@lw); clear(@rn); clear(@rns); clear(@load_self_us); clear(@load_incl_us);
-  clear(@load_failed); clear(@read_us); clear(@read_us_by_path); clear(@reads); clear(@reads_by_qstack); clear(@read_failed);
+  printf("\n== folded ns total %ld: read ns (outermost reads), by q stack\n", (int64)@all_ns);
+  for ($kv : @qns) { printf("\x1e%ld %s\n", (int64)$kv.1, $kv.0); }
+  printf("== end\n");
 }

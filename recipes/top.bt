@@ -1,6 +1,6 @@
 // ASKS: What is L doing now: load, slow evals, fns, heap, errors?
 // READ: Each 2s of activity: evals, top fns, heap, errors, pool, doors.
-// COST: High: function__* fires per lambda call; time-box, e.g. top 30.
+// COST: High: function__return per lambda call; time-box, e.g. top 10.
 // top.bt - what is L doing right now? (live 2-second overview)
 // Silent while idle. Every 2 s of activity, one line per family that fired:
 // evals (count, rate, avg, max and the slowest text), your q functions by
@@ -12,7 +12,7 @@
 // __done and function__return carry dur_ns in arg1 (0: began before attach,
 // skipped); times are summed in ns and divided once when printed.
 // Tune: interval:s:2 and the 2 / 2000000 below.  Run: sudo ./ltrace [PID] top
-config = { max_strlen = 256; on_stack_limit = 16; }
+config = { print_maps_on_exit = false; max_strlen = 256; on_stack_limit = 16; }
 BEGIN   // every counter read in kernel exists from the start: a read of a never-written one warns
 {
   @emax = (uint64)0; @en = count(); @fc = count(); @hn = count(); @er = count(); @dn = count(); @dw = count();
@@ -31,10 +31,10 @@ usdt:L_BIN:l:function__return
 { $f = str(arg0, 64); @fn_us[$f] = sum((uint64)arg1); @s_fn_us[$f] = sum((uint64)arg1); @fc = count(); }   // ns
 usdt:L_BIN:l:heap__grow
 {
-  $q = str(arg3); @hkb = sum((uint64)arg0 / 1024); @hn = count(); @hmb = (uint64)arg1 / 1048576; @hq = $q;
+  $q = str(arg3, 256); @hkb = sum((uint64)arg0 / 1024); @hn = count(); @hmb = (uint64)arg1 / 1048576; @hq = $q;
   @s_heap_kb_by_qstack[$q] = sum((uint64)arg0 / 1024);
 }
-usdt:L_BIN:l:error { $t = str(arg0, 64); $q = str(arg1); @er = count(); @ee = $t; @eqs = $q; @s_errors[$t, $q] = count(); }
+usdt:L_BIN:l:error { $t = str(arg0, 64); $q = str(arg1, 256); @er = count(); @ee = $t; @eqs = $q; @s_errors[$t, $q] = count(); }
 usdt:L_BIN:l:decode__done { @dn = count(); @dl = sum((uint64)arg2); if (arg2 == arg3 && arg3 >= 1000) { @dw = count(); } }
 usdt:L_BIN:l:task__done
 /arg1 > 0/
@@ -50,27 +50,23 @@ interval:s:2
   $e = (uint64)@en; $f = (uint64)@fc; $h = (uint64)@hn; $r = (uint64)@er; $d = (uint64)@dn; $t = (uint64)@tn;
   $b = (uint64)@bn; $l = (uint64)@ln;
   if ($e + $f + $h + $r + $d + $t + $b + $l > 0) { printf("-- %s\n", strftime("%H:%M:%S", nsecs)); }
-  if ($e > 0) { printf("evals    %d (%d/s)  avg %d us  max %d us: %s\n", $e, $e / 2, (uint64)@ens / $e / 1000, @emax, @eq); }
-  if ($f > 0) { printf("q fns    %d calls; top by inclusive us:\n", $f); print(@fn_us, 5, 1000); }
-  if ($h > 0) { printf("heap     +%d KB in %d growths  heap %d MB  latest in %s\n", (uint64)@hkb, $h, @hmb, @hq); }
-  if ($r > 0) { printf("errors   %d  latest '%s  in %s\n", $r, @ee, @eqs); }
-  if ($d > 0) { printf("decodes  %d (%d WHOLE)  %d lanes\n", $d, (uint64)@dw, (uint64)@dl); }
+  if ($e > 0) { printf("evals    %ld (%ld/s)  avg %ld us  max %ld us: %s\n", $e, $e / 2, (uint64)@ens / $e / 1000, @emax, @eq); }
+  if ($f > 0) { printf("q fns    %ld calls; top by inclusive us:\n", $f); print(@fn_us, 5, 1000); }
+  if ($h > 0) { printf("heap     +%ld KB in %ld growths  heap %ld MB  latest in %s\n", (uint64)@hkb, $h, @hmb, @hq); }
+  if ($r > 0) { printf("errors   %ld  latest '%s  in %s\n", $r, @ee, @eqs); }
+  if ($d > 0) { printf("decodes  %ld (%ld WHOLE)  %ld lanes\n", $d, (uint64)@dw, (uint64)@dl); }
   if ($t > 0 && @ns > 0) {
-    $pm = (uint64)@tns / ((uint64)@ns * 2000000); printf("pool     %d slots  %d tasks  busy %d.%d%%\n", @ns, $t, $pm / 10, $pm % 10);
+    $pm = (uint64)@tns / ((uint64)@ns * 2000000); printf("pool     %ld slots  %ld tasks  busy %ld.%ld%%\n", @ns, $t, $pm / 10, $pm % 10);
   }
-  if ($b > 0) { printf("doors    %d -N! calls  %d us\n", $b, (uint64)@bns / 1000); }
-  if ($l > 0) { printf("locks    %d waits  %d us\n", $l, (uint64)@lns / 1000); }
+  if ($b > 0) { printf("doors    %ld -N! calls  %ld us\n", $b, (uint64)@bns / 1000); }
+  if ($l > 0) { printf("locks    %ld waits  %ld us\n", $l, (uint64)@lns / 1000); }
   zero(@en); zero(@ens); @emax = (uint64)0; clear(@fn_us); zero(@fc); zero(@hkb); zero(@hn); zero(@er);
   zero(@dn); zero(@dl); zero(@dw); zero(@tn); zero(@tns); zero(@bn); zero(@bns); zero(@ln); zero(@lns);
 }
 END
 {
-  printf("\n== Session: %d evals\n", (uint64)@s_evals);
+  printf("\n== Session: %ld evals\n", (uint64)@s_evals);
   printf("Your q functions, by inclusive us\n"); print(@s_fn_us, 10, 1000);
   printf("Heap grown (KB), by q stack\n"); print(@s_heap_kb_by_qstack, 5);
   printf("Errors, by text and q stack\n"); print(@s_errors, 10);
-  clear(@en); clear(@ens); clear(@emax); clear(@eq); clear(@fn_us); clear(@fc); clear(@hkb); clear(@hn); clear(@hmb);
-  clear(@hq); clear(@er); clear(@ee); clear(@eqs); clear(@dn); clear(@dl); clear(@dw); clear(@tn); clear(@tns);
-  clear(@ns); clear(@bn); clear(@bns); clear(@ln); clear(@lns); clear(@s_evals); clear(@s_fn_us);
-  clear(@s_heap_kb_by_qstack); clear(@s_errors);
 }

@@ -16,7 +16,7 @@
 // calls, total us and raises by door and q function. For low cost, copy it
 // without the two function__ probes and the q function key.
 // Tune: 10000 (us), interval:s:5 and its / 5.  Run: sudo ./ltrace [PID] bangs
-config = { max_strlen = 128; on_stack_limit = 16; }
+config = { print_maps_on_exit = false; max_strlen = 128; on_stack_limit = 16; }
 BEGIN { @n = count(); zero(@n); @nns = sum((uint64)0); }   // read in kernel: exist from the start
 usdt:L_BIN:l:function__entry
 /!(arg3 & 2)/
@@ -38,7 +38,7 @@ usdt:L_BIN:l:bang__done
     if ($us > 10000) {
       @lw = @lw + 1;
       if (@lw <= 20) {
-        printf("%s  SLOW DOOR  N %d  %d us  in %s  arg: %s%s\n", strftime("%H:%M:%S", nsecs), arg0, $us, $f,
+        printf("%s  SLOW DOOR  N %ld  %ld us  in %s  arg: %s%s\n", strftime("%H:%M:%S", nsecs), arg0, $us, $f,
                @bt[tid, $d], arg2 == 1 ? "  (raised)" : "");
       }
     }
@@ -48,14 +48,12 @@ usdt:L_BIN:l:bang__done
 interval:s:5
 {
   $n = (uint64)@n;
-  if ($n > 0) { printf("%s  doors %d (%d/s)  %d us\n", strftime("%H:%M:%S", nsecs), $n, $n / 5, (uint64)@nns / 1000); }
-  if (@lw > 20) { printf("  (+%d more SLOW DOOR)\n", @lw - 20); }
+  if ($n > 0) { printf("%s  doors %ld (%ld/s)  %ld us\n", strftime("%H:%M:%S", nsecs), $n, $n / 5, (uint64)@nns / 1000); }
+  if (@lw > 20) { printf("  (+%ld more SLOW DOOR)\n", @lw - 20); }
   zero(@n); zero(@nns); @lw = 0;
 }
 END
 {
   printf("\n== Door time (us), by N (-2147483648 is 0N!)\n"); print(@door_us);
   printf("\n== Calls, total us and raises, by N and q function\n"); print(@calls, 15); print(@total_us, 15, 1000); print(@raised);
-  clear(@fd); clear(@fn); clear(@bd); clear(@bt); clear(@n); clear(@nns); clear(@lw);
-  clear(@door_us); clear(@calls); clear(@total_us); clear(@raised);
 }

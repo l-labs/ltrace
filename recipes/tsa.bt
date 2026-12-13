@@ -1,0 +1,66 @@
+// ASKS: Where does each L thread's time go: run, queue, lock, I/O?
+// READ: 5s % per class, main and pool; SLOW splits a slow eval's wall
+// COST: Moderate: 0.2 us a host syscall, 0.35 us a switch (README)
+// tsa.bt - the thread state analysis of L: where its threads' time goes.
+// Each thread's time is cut at its switches into ten classes (recipes/
+// sched.inc): run, runq (runnable, waiting for a CPU: the kernel's count),
+// idle, lock, poll, file, fault, child, sleep, other. Idle is read from the
+// call and thread (the kernel cannot tell idle from waiting): a parked worker,
+// main in its event loop with no eval open, a console read. A worker's run
+// includes its spin before it parks (its yields there are idle). Every 5 s:
+// % of the time seen, main and the pool's threads; a SLOW line for each
+// top-level eval over 50 ms splits its wall time on main the same way. A
+// thread on CPU has its run so far booked at each line and at stop. At stop:
+// per thread ms and %, the run-queue wait histogram (us), and the recipe to
+// run next for the largest class but idle (idle only when nothing else was
+// seen). A thread that never switched is absent (cpu sees it). Gaps open at
+// stop are listed as open ms.
+// Tune: interval:s:5, 50000000 (ns, in sched.inc).  Run: sudo ./ltrace tsa 10
+config = { print_maps_on_exit = false; max_map_keys = 4096; max_strlen = 64; on_stack_limit = 16; }
+BEGIN { @nx[0] = "cpu: what runs"; @nx[1] = "host CPU contention or a cgroup CPU limit";
+  @nx[2] = "the client load: L waits for work"; @nx[3] = "locks, then off"; @nx[4] = "ipc and clients, or off for a system command";
+  @nx[5] = "files, then off"; @nx[6] = "faults, then off"; @nx[7] = "off: what system calls wait for";
+  @nx[8] = "evals: who sleeps"; @nx[9] = "off"; }
+L_SCHED
+  if ($r > 0) { @runq_us = hist((uint64)$r / 1000); }
+}
+interval:s:5
+{
+  $n = (int64)nsecs;
+  for ($kv : @in) {   // on CPU now: book the run so far (a busy thread may not switch for seconds)
+    if ($kv.1 > 0) {
+      $t = $kv.0; $v = $n - $kv.1; @ns[$t, 0] += $v; @iv[$t == L_PID ? 0 : 1, 0] += $v; @in[$t] = $n;
+      if ($t == L_PID && @eo) { @ev[0] += $v; }
+    }
+  }
+  printf("%s  %%          run runq idle lock poll file fault child sleep other\n", strftime("%H:%M:%S", nsecs));
+  for ($ro : 0..2) {
+    $t = 0; for ($c : 0..10) { $t += @iv[$ro, $c]; }
+    if ($t > 0) {
+      if ($ro == 0) { printf("  main      "); } else { printf("  pool (%2ld) ", len(@pt)); }
+      for ($c : 0..10) { printf(" %4ld", (uint64)@iv[$ro, $c] * 100 / (uint64)$t); }
+      printf("\n");
+    }
+  }
+  if (@sl > 20) { printf("  (+%ld more SLOW)\n", @sl - 20); }
+  clear(@iv); @sl = 0;
+}
+END
+{
+  $n = (int64)nsecs;
+  for ($kv : @in) { if ($kv.1 > 0) { @ns[$kv.0, 0] += $n - $kv.1; } }   // on CPU at stop: its run so far
+  printf("\n== Per thread: ms seen, then %% per class; open ms: off CPU at stop\n");
+  printf("  tid      role       ms   run runq idle lock poll file fault child sleep other  open\n");
+  for ($kv : @in) {
+    $tid = $kv.0; $t = 0; for ($c : 0..10) { $t += @ns[$tid, $c]; @tc[$c] += @ns[$tid, $c]; }
+    if ($t > 0) {
+      printf("  %-8ld %-4s %8ld ", $tid, $tid == L_PID ? "main" : "pool", (uint64)$t / 1000000);
+      for ($c : 0..10) { printf(" %4ld", (uint64)@ns[$tid, $c] * 100 / (uint64)$t); }
+      printf(" %5ld\n", @out[$tid] > 0 ? (uint64)($n - @out[$tid]) / 1000000 : 0);
+    }
+  }
+  printf("\n== Run-queue wait (us)\n"); print(@runq_us);
+  @dom = 0; for ($c : 1..10) { if ($c != 2 && @tc[$c] > @tc[@dom]) { @dom = $c; } }
+  if (@tc[@dom] == 0) { @dom = 2; }   // idle names the next recipe only when nothing else was seen
+  printf("\nlargest (idle aside): %s; next: %s\n", @cn[@dom], @nx[@dom]);
+}

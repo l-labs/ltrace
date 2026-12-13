@@ -1,0 +1,55 @@
+// ASKS: Which sockets move bytes, retry, hit EOF or fail?
+// READ: 5s line: tx/rx KB, calls, tx full, EOF, errors; Ctrl-C by fd
+// COST: Moderate: ~50 ns every host syscall, ~0.25 us a send/recv
+// ipc.bt - L's network as a resource (USE): use, saturation, errors.
+// L's sockets send with send/sendmsg and receive with recv/recvmsg (the
+// kernel's sendto/recvfrom); a socket's fd is the handle .z.w, clients and
+// evals show. Use: bytes and calls by handle and direction, and the message
+// size histogram. Saturation: a send's EAGAIN (the socket buffer was full:
+// the peer reads slower than L writes); a receive's EAGAIN (nothing to read
+// yet) is normal and counted apart. Errors: by handle and errno; EOF (a
+// receive of 0: the peer closed); failed accept4, connect and socket by
+// errno, and an openat out of descriptors (24 EMFILE, 23 ENFILE; 111
+// ECONNREFUSED: a refused hopen).
+// RDMA rings and the async backlog are not seen here, nor a same-host L
+// peer's messages: they pass through a shared ring and the socket carries
+// a 1-byte wakeup each (L_RING=0 L_UDS=0 L_NT=0 on both ends: the socket).
+// Tune: interval:s:5.  Run: sudo ./ltrace [PID] ipc [SEC]
+config = { print_maps_on_exit = false; max_map_keys = 4096; on_stack_limit = 16; }
+BEGIN { @dn[0] = "tx"; @dn[1] = "rx"; @tx = sum((int64)0); @rx = sum((int64)0); @n = count(); @ea = count(); @eof = count();
+  @er = count(); @ear = count(); zero(@n); zero(@ea); zero(@eof); zero(@er); zero(@ear); }
+tracepoint:syscalls:sys_enter_sendto, tracepoint:syscalls:sys_enter_sendmsg { @fd[tid] = args.fd * 2; }
+tracepoint:syscalls:sys_enter_recvfrom, tracepoint:syscalls:sys_enter_recvmsg { @fd[tid] = args.fd * 2 + 1; }
+tracepoint:syscalls:sys_exit_sendto, tracepoint:syscalls:sys_exit_sendmsg, tracepoint:syscalls:sys_exit_recvfrom,
+tracepoint:syscalls:sys_exit_recvmsg
+/has_key(@fd, tid)/
+{
+  $k = @fd[tid]; $f = $k / 2; $d = $k % 2; $r = args.ret; $x = delete(@fd, tid); @n = count(); @calls[$f, @dn[$d]] = count();
+  if ($r > 0) { @bytes[$f, @dn[$d]] = sum($r); @msg_bytes[@dn[$d]] = hist($r); if ($d) { @rx = sum($r); } else { @tx = sum($r); } }
+  else if ($r == -11) { @eagain[$f, @dn[$d]] = count(); if ($d) { @ear = count(); } else { @ea = count(); } }
+  else if ($r == 0) { if ($d) { @eofs[$f] = count(); @eof = count(); } }
+  else { @errs[$f, @dn[$d], -$r] = count(); @er = count(); }
+}
+tracepoint:syscalls:sys_exit_accept4, tracepoint:syscalls:sys_exit_connect, tracepoint:syscalls:sys_exit_socket
+/args.ret < 0 && args.ret != -11 && args.ret != -115/
+{ @fd_errs[probe, -args.ret] = count(); @er = count(); }   // 11 and 115: a non-blocking call that goes on
+tracepoint:syscalls:sys_exit_openat
+/args.ret == -24 || args.ret == -23/
+{ @fd_errs[probe, -args.ret] = count(); @er = count(); }   // out of descriptors only: a missing file is not L's network
+interval:s:5
+{
+  if ((uint64)@n + (uint64)@er > 0) {
+    printf("%s  tx %ld KB  rx %ld KB  calls %ld  tx full %ld (rx empty %ld)  EOF %ld  errors %ld\n",
+           strftime("%H:%M:%S", nsecs), (uint64)@tx / 1024, (uint64)@rx / 1024, (uint64)@n, (uint64)@ea,
+           (uint64)@ear, (uint64)@eof, (uint64)@er);
+  }
+  zero(@tx); zero(@rx); zero(@n); zero(@ea); zero(@eof); zero(@er); zero(@ear);
+}
+END
+{
+  printf("\n== Bytes and calls, by handle (fd) and direction\n"); print(@bytes, 20); print(@calls, 20);
+  printf("\n== Message bytes, by direction\n"); print(@msg_bytes);
+  printf("\n== EAGAIN (tx: buffer full; rx: nothing yet), EOFs and errors (by errno), by handle\n"); print(@eagain, 20); print(@eofs, 20);
+  print(@errs, 20);
+  printf("\n== Failed descriptor calls, by call and errno\n"); print(@fd_errs);
+}

@@ -6,18 +6,23 @@
 // slot is a place in the wave, not a thread (a chunk the main thread steals
 // keeps its slot). Slot 0 is the main thread's own chunk, done at the wave's
 // join. A wave L runs serially (one chunk, a peach inside a peach, -s 1)
-// fires nothing, so silence is not "idle". For peach, lanes are item counts.
-// Every 5 s of parallel work: slots seen (top slot + 1), tasks/s, busy %
-// (busy time over 5 s times the slots), the slowest task and the skew (the
-// busiest slot over the mean slot; 1.0x is even). At stop: tasks, busy us
-// and lanes per slot, the task time (us) histogram, and busy over the span
-// from the first task to the last. A task counts whole in the interval it
-// ends in, so busy % can pass 100 for tasks over 5 s. Threads race on the
-// busiest slot and on the span's ends (a later value can lose): skew is
-// shown no lower than 1.0x, and the span can come out short.
+// fires nothing, so silence is not "idle". lanes is the slot's cut of the
+// wave; peach deals its items from one shared cursor instead, so a peach's
+// lanes are not its items (the whole count can land on the last slot).
+// Every 5 s of parallel work: slots (the highest seen this session + 1, so
+// a narrow wave is not read as a smaller pool), tasks/s, busy % (busy time
+// over 5 s times the slots), the slowest task and the skew (the busiest slot
+// over the mean slot; 1.0x is even). At stop: the chunks of slots 1+ the
+// main thread ran itself, tasks, busy us and lanes per slot, the task time
+// (us) histogram, and busy over the span from the first task to the last.
+// A task counts whole in the interval it ends in, so busy % can pass 100
+// for tasks over 5 s. Threads race on the busiest slot and on the span's
+// ends (a later value can lose): skew is shown no lower than 1.0x, and the
+// span can come out short.
 // Tune: interval:s:5 and the 5 / 5000000 below.  Run: sudo ./ltrace [PID] pool
+config = { print_maps_on_exit = false; }
 BEGIN   // read in kernel: each exists from the start (a never-written one warns)
-{ @imax = (uint64)0; @ihi = (uint64)0; @in = count(); zero(@in); @ibt = sum((uint64)0); @all_ns = sum((uint64)0); }
+{ @imax = (uint64)0; @ihi = (uint64)0; @in = count(); zero(@in); @stolen = count(); zero(@stolen); @ibt = sum((uint64)0); @all_ns = sum((uint64)0); }
 usdt:L_BIN:l:task__done
 /arg1 > 0/
 {
@@ -25,32 +30,32 @@ usdt:L_BIN:l:task__done
   @tasks[arg0] = count(); @busy_us[arg0] = sum((uint64)arg1); @lanes[arg0] = sum(arg2); @task_us = hist($us);
   $n = (int64)nsecs; if (@first == 0 || $s < @first) { @first = $s; } if ($n > @last) { @last = $n; }
   @all_ns = sum((uint64)arg1); @in = count(); @ibt = sum((uint64)arg1); if ($us > @imax) { @imax = $us; }   // ns sums
-  if (arg0 + 1 > @ns) { @ns = arg0 + 1; } if (arg0 + 1 > @nsl) { @nsl = arg0 + 1; }   // slots: top slot + 1
+  if (arg0 + 1 > @nsl) { @nsl = arg0 + 1; }   // slots: the highest slot seen this session + 1
+  if (tid == pid && arg0 > 0) { @stolen = count(); }   // a worker's chunk main ran itself
   // The busiest slot is kept here, not found by a loop at the interval: a running max carried through a
   // map loop never converges in the verifier (the program is refused as too complex, error -28).
   @ib[arg0] += arg1; $b = (uint64)@ib[arg0]; if ($b > @ihi) { @ihi = $b; }   // one thread per slot
 }
 interval:s:5
 {
-  $n = (uint64)@in; $sl = (uint64)@ns;
+  $n = (uint64)@in; $sl = (uint64)@nsl;   // a narrow wave is not a smaller pool
   if ($n > 0 && $sl > 0) {
     $tot = (uint64)@ibt; $avg = $tot / $sl; if ($avg == 0) { $avg = 1; } $pm = $tot / ($sl * 5000000);   // per mille
     $hi = @ihi; if ($hi < $avg) { $hi = $avg; }   // a lost race can leave the busiest below the mean
-    printf("%s  pool  %d slots  %d tasks (%d/s)  busy %d.%d%%  task max %d us  skew %d.%dx\n", strftime("%H:%M:%S", nsecs),
+    printf("%s  pool  %ld slots  %ld tasks (%ld/s)  busy %ld.%ld%%  task max %ld us  skew %ld.%ldx\n", strftime("%H:%M:%S", nsecs),
            $sl, $n, $n / 5, $pm / 10, $pm % 10, @imax, $hi / $avg, ($hi * 10 / $avg) % 10);
   }
-  zero(@in); zero(@ibt); clear(@ib); @imax = (uint64)0; @ihi = (uint64)0; @ns = 0;
+  zero(@in); zero(@ibt); clear(@ib); @imax = (uint64)0; @ihi = (uint64)0;
 }
 END
 {
   $e = @last - @first; if ($e < 0) { $e = 0; }
   $en = (uint64)$e; $nsl = (uint64)@nsl;
-  printf("\nspan %d us (first task start to last task done)", $en / 1000);
+  printf("\nspan %ld us (first task start to last task done)", $en / 1000);
   if ($en > 0 && $nsl > 0) {
-    $pm = (uint64)@all_ns * 1000 / ($en * $nsl); printf("  pool busy %d.%d%% of %d slots", $pm / 10, $pm % 10, $nsl);
+    $pm = (uint64)@all_ns * 1000 / ($en * $nsl); printf("  pool busy %ld.%ld%% of %ld slots", $pm / 10, $pm % 10, $nsl);
   }
+  printf("\nchunks of slots 1+ run by main: %ld", (uint64)@stolen);
   printf("\n\n== Per slot: tasks, busy us, lanes\n"); print(@tasks); print(@busy_us, 0, 1000); print(@lanes);
   printf("\n== Task time (us)\n"); print(@task_us);
-  clear(@first); clear(@last); clear(@ib); clear(@imax); clear(@ihi); clear(@in); clear(@ibt); clear(@all_ns);
-  clear(@ns); clear(@nsl); clear(@tasks); clear(@busy_us); clear(@lanes); clear(@task_us);
 }

@@ -1,0 +1,39 @@
+// ASKS: Why does active work block, where in q and in the kernel?
+// READ: Folded off-CPU ns: thread;class;q frames;kernel. ./ltrace svg
+// COST: High: tsa's cost plus a stack per L block; keep it to 10 s
+// off.bt - off-CPU time by why and where, as a flame graph (TSA: blocked).
+// Time spent blocked, cut by the classes of recipes/sched.inc, as the
+// thread comes back on CPU: then its kernel stack still holds the whole path
+// it blocked on (futex wait, page-cache read, wait4, select), and its q
+// frames (L_WALK) say which q code blocked. A frame's width is blocked ns:
+// run-queue time is taken out (it is contention, not a block) and idle (a
+// parked worker, main waiting for a client) is not drawn; both are totalled
+// at stop. A lock wait's root names the L lock. Kernel frames under
+// uprobe_notify_resume are the tracer's own cost: L's probes trap, and
+// threads that trap at once share a kernel lock. Slow top-level evals print a
+// SLOW line, split as tsa splits it. At stop: ms by class, then the folded
+// section (./ltrace svg draws it; ./ltrace fold for other tools).
+// Tune: 50000000 (ns, in sched.inc).  Run: sudo ./ltrace off 10 | ./ltrace svg > off.svg
+config = { print_maps_on_exit = false; max_map_keys = 4096; max_strlen = 64; on_stack_limit = 16; }
+BEGIN { @offt = sum((int64)0); }
+L_SCHED
+  @all[$c] = sum($b); @all[1] = sum($r);
+  if ($b > 0 && $c > 2) {
+    L_WALK
+    $ln = ""; if ($c == 3) { $ln = @lk[tid]; }
+    @off[tid == pid ? "main" : "pool", @cn[$c], $ln, $q0, $q1, $q2, $q3, $q4, $q5, $q6, kstack(24)] = sum($b);
+    @offt = sum($b);
+  }
+}
+interval:s:5 { if (@sl > 20) { printf("  (+%ld more SLOW)\n", @sl - 20); } @sl = 0; }
+END
+{
+  printf("\n== Off-CPU ms, by class (runq and idle are not drawn)\n");
+  for ($c : 1..10) { printf("  %-6s %8ld\n", @cn[$c], (int64)@all[$c] / 1000000); }
+  printf("\n== folded ns total %ld: blocked (off-CPU) ns, by thread, class, q frames, kernel\n", (int64)@offt);
+  for ($kv : @off) {
+    printf("\x1e%ld %s;%s;%s%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n", (int64)$kv.1, $kv.0.0, $kv.0.1, $kv.0.2,
+           $kv.0.10, $kv.0.3, $kv.0.4, $kv.0.5, $kv.0.6, $kv.0.7, $kv.0.8, $kv.0.9);
+  }
+  printf("== end\n");
+}

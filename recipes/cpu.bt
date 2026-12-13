@@ -1,0 +1,44 @@
+// ASKS: Which q functions use the CPU, and how busy is each thread?
+// READ: 1s line: main %, pool %, kernel %. Folded samples: ./ltrace svg
+// COST: Low-moderate: 99 Hz per CPU; one q-stack walk per L sample
+// cpu.bt - on-CPU time by q function, as a flame graph (TSA: executing).
+// Every CPU is sampled 99 times a second; a sample that stops an L thread
+// reads that thread's q frames (L_WALK) and the kernel stack, so each sample
+// is about 10.1 ms of one thread's CPU. main is L's main thread, pool its
+// -s N workers together (a worker's spin before it parks counts as CPU). A
+// sample in user code has an empty kernel stack. No L probe is used: a
+// sampler cannot be held to one process by bpftrace's -p (it would see only
+// the main thread), so ltrace filters on the pid here and adds no USDT probe
+// (that would arm the probes of every L started from the same file). Every
+// second: CPU % of main and of the pool (100% is one CPU), the kernel's share,
+// and the samples; at stop the samples per thread, then the folded section.
+// Tune: profile:hz:99.  Run: sudo ./ltrace [PID] cpu 10 | ./ltrace svg > cpu.svg
+config = { print_maps_on_exit = false; max_map_keys = 4096; max_strlen = 64; on_stack_limit = 16; }
+BEGIN { @m = count(); @p = count(); @k = count(); @all = count(); zero(@m); zero(@p); zero(@k); zero(@all); }
+profile:hz:99
+/pid == L_PID/
+{
+  L_WALK
+  $ro = tid == pid ? "main" : "pool";
+  @cpu[$ro, $q0, $q1, $q2, $q3, $q4, $q5, $q6, kstack(12)] = count(); @all = count(); @thr[tid] = count();
+  if (tid == pid) { @m = count(); } else { @p = count(); @pt[tid] = 1; }
+  if ((int64)reg("ip") < 0) { @k = count(); @thk[tid] = count(); }   // a kernel address: the sample stopped L in the kernel
+}
+interval:s:1
+{
+  if ((uint64)@m + (uint64)@p > 0) {   // silent while L is idle
+    printf("%s  main %3ld%%  pool %4ld%% (%ld thr)  kernel %3ld%%  samples %ld\n", strftime("%H:%M:%S", nsecs),
+           (uint64)@m * 100 / 99, (uint64)@p * 100 / 99, len(@pt), (uint64)@k * 100 / 99, (uint64)@m + (uint64)@p);
+  }
+  zero(@m); zero(@p); zero(@k); clear(@pt);
+}
+END
+{
+  printf("\n== Samples at 99 Hz, by thread (kernel: of those, in the kernel)\n"); print(@thr); print(@thk);
+  printf("\n== folded samples total %ld: on-CPU samples at 99 Hz, by thread, q frames, kernel\n", (int64)@all);
+  for ($kv : @cpu) {
+    printf("\x1e%ld %s%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n", (int64)$kv.1, $kv.0.0, $kv.0.8,
+           $kv.0.1, $kv.0.2, $kv.0.3, $kv.0.4, $kv.0.5, $kv.0.6, $kv.0.7);
+  }
+  printf("== end\n");
+}

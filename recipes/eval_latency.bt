@@ -1,6 +1,6 @@
 // ASKS: Which queries are slow (>50ms)? Eval latency by kind, handle?
 // READ: SLOW line: ms, kind, hN, text; 5s line: evals/s, avg, max.
-// COST: Low-moderate: eval__done only, ~2.3us an event; prod-safe.
+// COST: Low-moderate: one eval__done per eval, about 2.3 us each.
 // eval_latency.bt - which queries are slow, and how is eval latency spread?
 // eval__done (text, dur_ns, handle, kind, head) carries its own time, so a
 // nested eval (a \l's lines) is timed on its own; dur_ns 0 (began before
@@ -9,7 +9,7 @@
 // per 5 s, then a count), a 5 s line while busy; at stop the latency (us)
 // histogram by kind, evals by handle and kind, slow texts by total ms.
 // Tune: 50000000 (ns), interval:s:5, its / 5.  Run: sudo ./ltrace [PID] evals
-config = { max_strlen = 128; on_stack_limit = 16; }
+config = { print_maps_on_exit = false; max_strlen = 128; on_stack_limit = 16; }
 BEGIN { @kn[0] = "sync"; @kn[1] = "async"; @kn[2] = "script"; @kn[3] = "console"; @kn[4] = "http"; @kn[5] = "timer";
   @max = (uint64)0; @n = count(); zero(@n); @sum = sum((uint64)0); }   // read in kernel: exist from the start
 usdt:L_BIN:l:eval__done
@@ -19,17 +19,17 @@ usdt:L_BIN:l:eval__done
   @latency_us[$k] = hist($us); @evals[arg2, $k] = count(); @n = count(); @sum = sum((uint64)arg1);   // ns
   if ($us > @max) { @max = $us; @maxq = str(arg0); }
   if (arg1 > 50000000) {
-    $t = str(arg0); @slow_ms[$t] = sum($us); @sl = @sl + 1;   // us: print divides by 1000
-    if (@sl <= 20) { printf("%s  SLOW %7d ms  %-7s h%-4d %s\n", strftime("%H:%M:%S", nsecs), $us / 1000, $k, arg2, $t); }
+    $t = str(arg0); @slow_ms[$t] = sum((uint64)arg1); @sl = @sl + 1;   // ns: print divides by 1e6
+    if (@sl <= 20) { printf("%s  SLOW %7ld ms  %-7s h%-4ld %s\n", strftime("%H:%M:%S", nsecs), $us / 1000, $k, arg2, $t); }
   }
 }
 interval:s:5
 {
   $n = (uint64)@n;
   if ($n > 0) {
-    printf("%s  evals %d (%d/s)  avg %d us  max %d us: %s\n", strftime("%H:%M:%S", nsecs), $n, $n / 5,
+    printf("%s  evals %ld (%ld/s)  avg %ld us  max %ld us: %s\n", strftime("%H:%M:%S", nsecs), $n, $n / 5,
            (uint64)@sum / $n / 1000, @max, @maxq);
-    if (@sl > 20) { printf("  (+%d more SLOW)\n", @sl - 20); }
+    if (@sl > 20) { printf("  (+%ld more SLOW)\n", @sl - 20); }
   }
   zero(@n); zero(@sum); @max = (uint64)0; @sl = 0;
 }
@@ -37,6 +37,5 @@ END
 {
   printf("\n== Eval latency (us), by kind\n"); print(@latency_us);
   printf("\n== Evals, by handle and kind\n"); print(@evals);
-  printf("\n== Slow evals (>50ms), by total ms\n"); print(@slow_ms, 10, 1000);
-  clear(@latency_us); clear(@evals); clear(@slow_ms); clear(@kn); clear(@n); clear(@sum); clear(@max); clear(@maxq); clear(@sl);
+  printf("\n== Slow evals (>50ms), by total ms\n"); print(@slow_ms, 10, 1000000);
 }

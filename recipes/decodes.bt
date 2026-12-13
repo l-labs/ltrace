@@ -1,6 +1,6 @@
 // ASKS: Which compressed columns does L decode, and which whole?
 // READ: WHOLE line per whole column: codec, lanes, us, q stack, eval.
-// COST: High on coded data: decode__done per window; time-box it.
+// COST: High on compressed data: decode__done per window; time-box it.
 // decodes.bt - did L decompress a column, where, and was it the WHOLE one?
 // decode__done (codec, dur_ns, count, total, qstack): codec is family:layout
 // [:mode][:width]b ("sym:dict:2b", "num:packed:frame:8b", "num:affine");
@@ -11,10 +11,11 @@
 // eval is kept from eval__start/done by thread and depth; a worker shows
 // the main thread's. Silent when nothing decodes: a WHOLE line (the first 20
 // per 5 s, then a count), a 5 s line; at stop the time by codec (us), lanes
-// by codec, and whole columns by codec, q stack and eval.
+// by codec, whole columns by codec, q stack and eval, and their decode ns
+// as a folded section (./ltrace svg draws it).
 // Tune: 1000 (lanes), interval:s:5.  Run: sudo ./ltrace [PID] decodes [SEC]
-config = { max_strlen = 1024; on_stack_limit = 16; }   // a qstack is <= 255 B; 256 or 512 here: 0.27.1 emits a bad ELF
-BEGIN { @dn = count(); zero(@dn); @dl = sum((uint64)0); }   // read in kernel: exist from the start
+config = { print_maps_on_exit = false; max_strlen = 1024; on_stack_limit = 16; }   // a qstack is <= 255 B; 256 or 512 here: 0.27.1 emits a bad ELF
+BEGIN { @dn = count(); zero(@dn); @dl = sum((uint64)0); @all_ns = sum((uint64)0); }   // read in kernel: exist from the start
 usdt:L_BIN:l:eval__start
 {
   $d = @ed[tid] + 1; @ed[tid] = $d; @q[tid, $d] = str(arg0, 61);
@@ -33,9 +34,9 @@ usdt:L_BIN:l:decode__done
   $q = $main ? (@ed[tid] > 0 ? @q[tid, @ed[tid]] : "(no evaluation)") : @pq;
   @dn = count(); @dl = sum((uint64)arg2); @decode_us[$c] = hist($us); @lanes[$c] = sum((uint64)arg2);
   if (arg2 == arg3 && arg3 >= 1000) {
-    $s = str(arg4, 256); @wl = @wl + 1; @whole[$c, $s, $q] = count();
+    $s = str(arg4, 256); @wl = @wl + 1; @whole[$c, $s, $q] = count(); @wns[$c, $s] = sum((uint64)arg1); @all_ns = sum((uint64)arg1);
     if (@wl <= 20) {
-      printf("%s  WHOLE  %s  %d lanes  %d us  %s  in %s  eval: %s\n", strftime("%H:%M:%S", nsecs), $c, arg3, $us,
+      printf("%s  WHOLE  %s  %ld lanes  %ld us  %s  in %s  eval: %s\n", strftime("%H:%M:%S", nsecs), $c, arg3, $us,
              $main ? "main" : "worker", $s, $q);
     }
   }
@@ -43,8 +44,8 @@ usdt:L_BIN:l:decode__done
 interval:s:5
 {
   $n = (uint64)@dn;
-  if ($n > 0) { printf("%s  decodes %d  whole %d  lanes %d\n", strftime("%H:%M:%S", nsecs), $n, @wl, (uint64)@dl); }
-  if (@wl > 20) { printf("  (+%d more WHOLE)\n", @wl - 20); }
+  if ($n > 0) { printf("%s  decodes %ld  whole %ld  lanes %ld\n", strftime("%H:%M:%S", nsecs), $n, @wl, (uint64)@dl); }
+  if (@wl > 20) { printf("  (+%ld more WHOLE)\n", @wl - 20); }
   zero(@dn); zero(@dl); @wl = 0;
 }
 END
@@ -52,5 +53,7 @@ END
   printf("\n== Decode time (us), by codec\n"); print(@decode_us);
   printf("\n== Lanes decoded, by codec\n"); print(@lanes);
   printf("\n== Whole columns, by codec, q stack, eval\n"); print(@whole, 20);
-  clear(@ed); clear(@q); clear(@pq); clear(@dn); clear(@dl); clear(@wl); clear(@decode_us); clear(@lanes); clear(@whole);
+  printf("\n== folded ns total %ld: whole-column decode ns, by codec and q stack\n", (int64)@all_ns);
+  for ($kv : @wns) { printf("\x1e%ld %s;%s\n", (int64)$kv.1, $kv.0.0, $kv.0.1); }
+  printf("== end\n");
 }

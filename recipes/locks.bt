@@ -1,6 +1,6 @@
 // ASKS: Which internal locks do threads wait on, how long, from where?
-// READ: Silence is healthy; LONG WAIT over 10ms; 5s line; Ctrl-C table.
-// COST: Zero until a lock is contended; safe to leave running 24/7.
+// READ: No output: no waits. LONG WAIT over 10ms; 5s line; Ctrl-C table
+// COST: Fires only on a contended wait; cost grows with contention.
 // locks.bt - is internal lock contention slowing -s N down?
 // lock__wait__done (lock_name, dur_ns, lock_id, qstack) fires only when a
 // thread found the lock held, once it has it: no output means no contention.
@@ -11,29 +11,30 @@
 // thread running none of yours). lock__wait__start only notes who waits: a
 // thread still waiting at stop is listed (stuck if it stays). A LONG WAIT
 // line per wait over 10 ms (the first 20 per 5 s, then a count), a 5 s line;
-// at stop the wait (us) by lock, waits and total us by lock and q stack.
+// at stop the wait (us) by lock, waits and total us by lock and q stack,
+// and the wait ns as a folded section (./ltrace svg draws it).
 // Tune: 10000 (us), interval:s:5 and its / 5.  Run: sudo ./ltrace [PID] locks
-config = { max_strlen = 256; on_stack_limit = 16; }
-BEGIN { @n = count(); zero(@n); @nns = sum((uint64)0); }   // read in kernel: exist from the start
+config = { print_maps_on_exit = false; max_strlen = 256; on_stack_limit = 16; }
+BEGIN { @n = count(); zero(@n); @nns = sum((uint64)0); @all_ns = sum((uint64)0); }   // read in kernel: exist from the start
 usdt:L_BIN:l:lock__wait__start { @waiting[tid] = str(arg0, 8); }
 usdt:L_BIN:l:lock__wait__done
 {
   $x = delete(@waiting, tid);
   if (arg1 > 0) {
-    $us = (uint64)arg1 / 1000; $l = str(arg0, 8); $q = str(arg3);   // read once; sums in ns
+    $us = (uint64)arg1 / 1000; $l = str(arg0, 8); $q = str(arg3, 256);   // read once; sums in ns
     @wait_us[$l] = hist($us); @waits[$l, $q] = count(); @wait_total_us[$l, $q] = sum((uint64)arg1);
-    @n = count(); @nns = sum((uint64)arg1);
+    @n = count(); @nns = sum((uint64)arg1); @all_ns = sum((uint64)arg1);
     if ($us > 10000) {
       @lw = @lw + 1;
-      if (@lw <= 20) { printf("%s  LONG WAIT  %s  %d us  in %s\n", strftime("%H:%M:%S", nsecs), $l, $us, $q); }
+      if (@lw <= 20) { printf("%s  LONG WAIT  %s  %ld us  in %s\n", strftime("%H:%M:%S", nsecs), $l, $us, $q); }
     }
   }
 }
 interval:s:5
 {
   $n = (uint64)@n;
-  if ($n > 0) { printf("%s  lock waits %d (%d/s)  %d us waited\n", strftime("%H:%M:%S", nsecs), $n, $n / 5, (uint64)@nns / 1000); }
-  if (@lw > 20) { printf("  (+%d more LONG WAIT)\n", @lw - 20); }
+  if ($n > 0) { printf("%s  lock waits %ld (%ld/s)  %ld us waited\n", strftime("%H:%M:%S", nsecs), $n, $n / 5, (uint64)@nns / 1000); }
+  if (@lw > 20) { printf("  (+%ld more LONG WAIT)\n", @lw - 20); }
   zero(@n); zero(@nns); @lw = 0;
 }
 END
@@ -41,5 +42,7 @@ END
   printf("\n== Wait (us), by lock\n"); print(@wait_us);
   printf("\n== Waits and total us, by lock and q stack\n"); print(@waits, 15); print(@wait_total_us, 15, 1000);
   printf("\n== Still waiting at stop (thread id, lock)\n"); print(@waiting);
-  clear(@waiting); clear(@wait_us); clear(@waits); clear(@wait_total_us); clear(@n); clear(@nns); clear(@lw);
+  printf("\n== folded ns total %ld: lock wait ns, by lock and q stack\n", (int64)@all_ns);
+  for ($kv : @wait_total_us) { printf("\x1e%ld %s;%s\n", (int64)$kv.1, $kv.0.0, $kv.0.1); }
+  printf("== end\n");
 }

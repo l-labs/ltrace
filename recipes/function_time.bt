@@ -12,9 +12,10 @@
 // at attach has no entry (depth 0) or dur_ns 0: skipped. Silent when idle; a
 // 5 s heartbeat while calls run. Times are summed in ns and printed in us, so
 // a sub-us lambda called often shows its time. A recursive function's
-// inclusive time counts once per level. Big code: BPFTRACE_MAX_MAP_KEYS=65536.
+// inclusive time counts once per level. At stop, also each function's
+// latency histogram (us), the ten busiest. Big code: BPFTRACE_MAX_MAP_KEYS=65536.
 // Tune: interval:s:5 and the / 5 below.  Run: sudo ./ltrace [PID] calls [SEC]
-config = { max_strlen = 128; on_stack_limit = 16; }
+config = { print_maps_on_exit = false; max_strlen = 128; on_stack_limit = 16; }
 BEGIN { @n = count(); zero(@n); }   // read in kernel: exists from the start (a never-written one warns)
 usdt:L_BIN:l:function__entry { $d = @fd[tid] + 1; @fd[tid] = $d; @ch[tid, $d] = 0; }
 usdt:L_BIN:l:function__return
@@ -24,7 +25,8 @@ usdt:L_BIN:l:function__return
   if ($in > 0) {
     $f = str(arg0); @n = count();   // the *_us sums hold ns: print divides by 1000, a sub-us call still counts
     if (arg3 & 2) { @own_self_us[$f] = sum((uint64)$ex); }
-    else { @calls[$f] = count(); @self_us[$f] = sum((uint64)$ex); @incl_us[$f] = sum((uint64)$in); @max_us[$f] = max((uint64)$in / 1000); }
+    else { @calls[$f] = count(); @self_us[$f] = sum((uint64)$ex); @incl_us[$f] = sum((uint64)$in); @max_us[$f] = max((uint64)$in / 1000);
+           @lat_us[$f] = hist((uint64)$in / 1000); }
     if ($d > 1) { @ch[tid, $d - 1] = @ch[tid, $d - 1] + $in; }
   }
   $x = delete(@ch, (tid, $d)); @fd[tid] = $d - 1;
@@ -32,7 +34,7 @@ usdt:L_BIN:l:function__return
 interval:s:5
 {
   $n = (uint64)@n;
-  if ($n > 0) { printf("%s  %d q calls (%d/s)\n", strftime("%H:%M:%S", nsecs), $n, $n / 5); }
+  if ($n > 0) { printf("%s  %ld q calls (%ld/s)\n", strftime("%H:%M:%S", nsecs), $n, $n / 5); }
   zero(@n);
 }
 END
@@ -42,5 +44,5 @@ END
   printf("\n== Your q functions, by inclusive us\n"); print(@incl_us, 15, 1000);
   printf("\n== Spikiest: slowest single call (us)\n"); print(@max_us, 5);
   printf("\n== L's own functions, by self us\n"); print(@own_self_us, 5, 1000);
-  clear(@fd); clear(@ch); clear(@n); clear(@self_us); clear(@calls); clear(@incl_us); clear(@max_us); clear(@own_self_us);
+  printf("\n== Latency (us) of your q functions (inclusive, per call)\n"); print(@lat_us, 10);
 }
