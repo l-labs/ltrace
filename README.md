@@ -35,8 +35,29 @@ sudo ./ltrace evals 10        # queries over 50 ms for 10 s, then latency by kin
 ```
 
 Always type `./ltrace`, with the path. Many distributions ship an unrelated `ltrace` (a library
-call tracer), and `sudo ltrace` finds that one first. `setup` downloads 195 MB and needs about
-800 MB of disk while it unpacks; see [Setup details](#setup-details-and-requirements).
+call tracer), and `sudo ltrace` finds that one first.
+
+### What `setup` installs
+
+`ltrace` runs its recipes with bpftrace, and the recipes need bpftrace 0.27.1 or newer. Older
+versions cannot parse them (Ubuntu 24.04 ships 0.20.2), and before 0.23.3 bpftrace drops `count()`
+and `sum()` hits when two CPUs create the same map key at once, so the numbers come out low. If the
+host has no working bpftrace 0.27.1 or newer, `sudo ./ltrace setup`:
+
+1. **downloads** bpftrace's official static release, `bpftrace-x86_64` v0.27.1, from
+   [github.com/bpftrace/bpftrace](https://github.com/bpftrace/bpftrace/releases/tag/v0.27.1). It is
+   195 MB because it is one self-contained AppImage: bpftrace together with the LLVM/Clang compiler
+   and the libraries it builds each BPF program with;
+2. **checks** its SHA-256 against the pin built into `ltrace`, and installs nothing if it differs;
+3. **unpacks** it once into `/var/cache/ltrace` (root-owned, mode 0755), so no FUSE is needed. That
+   takes 596 MB, and about 800 MB while unpacking, when the download and the unpacked tree both
+   exist. The download is deleted afterwards.
+
+It installs nothing else: no packages, no services, nothing outside `/var/cache/ltrace`. Each
+recipe runs the cached bpftrace in a private mount namespace. To remove it: `sudo rm -rf
+/var/cache/ltrace`. If a bpftrace 0.27.1 or newer is already on `PATH`, `setup` uses it and installs
+nothing; to use another one, `sudo LTRACE_BPFTRACE=/path/to/bpftrace ./ltrace ...`. Offline
+install and every check: [Setup details](#setup-details-and-requirements).
 
 ## The first minute
 
