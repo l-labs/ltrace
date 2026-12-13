@@ -307,7 +307,7 @@ Requirements, in full:
   Ubuntu 24.04, kernel 6.8. L builds for other architectures carry no probes.
 - An L build with the current probe format: nineteen public probes in eleven families. `setup`'s
   `L` row and every run check the format before attaching.
-- root, to read a packed L's `/proc/PID/exe` and to attach.
+- root, to attach.
 - bpftrace 0.27.1 or newer (the version the recipes were tested on). Older versions can drop
   `count()` and `sum()` updates when two CPUs add to the same key at once, and mis-order `END`
   output.
@@ -411,8 +411,7 @@ On a large code base `calls` can reach bpftrace's map limit: raise it, e.g.
 ## Troubleshooting
 
 - **`several L processes; give a PID`**: every running process with L's probes counts, any build.
-  Pass the PID from `.z.i` first. From a shell, `ps -ef` lists processes; a packed L shows as
-  `memfd:` (an in-memory executable), so `pgrep -x l` can miss it.
+  Pass the PID from `.z.i` first: L prints its own.
 - **`no running L found: start one, or give its PID (.z.i)`**: none is visible. In a container,
   run with `--pid=host`.
 - **`no process 4000000`**, **`process 1 has no L probes`**: the PID is gone, or is not an L.
@@ -436,10 +435,6 @@ On a large code base `calls` can reach bpftrace's map limit: raise it, e.g.
 - **No FUSE**: not needed. `setup` unpacks the bpftrace AppImage once and `ltrace` runs the
   unpacked copy in a private mount namespace. Do not run the AppImage's `AppRun` by hand as root
   without `unshare --mount --propagation private`: it leaves a tmpfs mount behind each run.
-- **Packed L, and plain bpftrace finds no probes**: the released L runs from a deleted in-memory
-  file (`readlink /proc/PID/exe` prints `/memfd: (deleted)`), so the file you started lists no
-  probes, and `bpftrace -l 'usdt:*:*:*' -p PID` prints none. Name `/proc/PID/exe` instead, as
-  `ltrace` does: `sudo bpftrace -l 'usdt:/proc/PID/exe:l:*'`. Only root can read it.
 - **`checksum mismatch; nothing installed`**: the download or the file is not the tested
   bpftrace. Fetch it again.
 - **`unsafe cache`**: `/var/cache/ltrace`, its pinned directory and the `AppRun` launcher must be

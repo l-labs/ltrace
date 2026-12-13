@@ -131,11 +131,11 @@ fn fr(p: u32) -> Option<u64> { let x = format!("/proc/{p}/exe");                
  if le::<2>(&eh, 16) == [2, 0] { return Some(v); } let i = fs::metadata(&x)     // ET_EXEC: as linked; else
   .ok()?.ino(); rd(&format!("/proc/{p}/maps"))?.lines().find_map(|l| {          // PIE: + the load base, the
   let w: Vec<_> = l.split_whitespace().collect(); (w.get(2)?                    // map of this exe (by inode,
-   .trim_start_matches('0').is_empty() && w.get(4)?.parse() == Ok(i)).then(||   // a memfd's too) at file
+   .trim_start_matches('0').is_empty() && w.get(4)?.parse() == Ok(i)).then(||   // any image) at file
    u64::from_str_radix(w[0].split('-').next()?, 16).ok().map(|b| b + v))? }) }  // offset 0
 fn pid_probes(p: u32) -> Res<BTreeSet<String>> { let d = format!("/proc/{p}");  // validate explicit PID is L
  if !Path::new(&d).exists() { return Err(format!("no process {p}")); }          // PID not running
- let x = format!("{d}/exe"); let ps = elf_probes(&er(File::open(&x),            // magic link reaches memfd
+ let x = format!("{d}/exe"); let ps = elf_probes(&er(File::open(&x),            // magic link to the image
   &format!("cannot read {x}"))?); ps.contains("eval__start").then_some(ps)      // L always carries eval__start
   .ok_or_else(|| format!("process {p} has no L probes")) }                      // non-L binary error
 fn pick_l(pd: Option<u32>) -> Res<(u32, BTreeSet<String>)> {                    // explicit PID or auto-find
@@ -143,7 +143,7 @@ fn pick_l(pd: Option<u32>) -> Res<(u32, BTreeSet<String>)> {                    
  let (me, mut sn) = (std::process::id(), HashMap::new()); let ht: Vec<u32> =    // skip self; each (dev, ino)
   er(fs::read_dir("/proc"), "cannot read /proc")?.flatten().filter_map(|e|      // scanned once: numeric
   e.file_name().to_str()?.parse().ok()).filter(|&p| p != me && fs::metadata(    // /proc entries whose exe
-  format!("/proc/{p}/exe")).is_ok_and(|m| *sn.entry((m.dev(), m.ino()))         // (a memfd's too) carries
+  format!("/proc/{p}/exe")).is_ok_and(|m| *sn.entry((m.dev(), m.ino()))         // (any image) carries
   .or_insert_with(|| File::open(format!("/proc/{p}/exe")).is_ok_and(|f|         // l:eval__start; kthreads
   elf_probes(&f).contains("eval__start"))))).collect(); match &ht[..] {         // and zombies have no exe
   [p] => Ok((*p, pid_probes(*p)?)), [] => Err(concat!("no running L found: ",   // unique L: load its probes;
@@ -277,7 +277,7 @@ fn run(av: &[&str]) -> Res<ExitCode> { let mut so = std::io::stdout();          
    let pg = bd.replace("L_SCHED\n", SCHED).replace("L_WALK\n", WALK);           // shared blocks, then names:
    let fa = if pg.contains("L_FRAMES") { fr(p).unwrap_or(0) } else { 1 };       // the frame root (0: the walk
    let pg = pg.replace("L_BIN", &format!("/proc/{p}/exe")).replace("L_PID",     // labels [no frame root]), the
-    &p.to_string()).replace("L_FRAMES", &fa.to_string());                       // memfd exe, the pid
+    &p.to_string()).replace("L_FRAMES", &fa.to_string());                       // the image, the pid
    eprintln!("ltrace: {nm} on L {p}{}; Ctrl-C stops and prints", sec.map_or(    // run banner on stderr, with
     String::new(), |s| format!(" for {s}s"))); let mut c = tc(&bt, sec);        // the time box; a tested
    c.args(r.map(|_| "--no-warnings")).args(["-e", &pg]); if !smp(&pg) { c.args( // recipe is quiet; -p holds
