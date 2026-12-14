@@ -1,0 +1,12 @@
+00:24:30  faults 1820/s  major 7/s
+
+== Major faults (each also in the graph), by thread and innermost q frames
+@major[main, {sum get x}, {.Q.gc[];dropCache[];tot::scanPrice p}, ]: 10
+@major[pool, (worker), , ]: 60
+
+== folded faults total 16700: page faults (1 in 100 sampled, x100), by thread, q frames
+3800 main{sum get x}{.Q.gc[];dropCache[];tot::scanPrice p}
+12900 pool(worker)
+== end
+
+

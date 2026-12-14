@@ -1,0 +1,10 @@
+# Linux host (Zen 5, 16 cores; everything pinned to cpus 0-7). Work dir 08_pool_locks
+export PATH=/path/to/bpftrace-v0.27.1:$PATH   # ltrace needs bpftrace v0.27.1 (sudo ./ltrace setup installs it)
+
+(cd 08_pool_locks; ulimit -v 4000000; exec taskset -c 0-7 l pool.q -p 8308 -s 8 > pool.log 2>&1 < /dev/null) &   # pid 885177
+(cd 08_pool_locks; ulimit -v 4000000; exec taskset -c 0-7 l locks.q -p 8358 -s 8 > locks.log 2>&1 < /dev/null) &   # pid 871952
+
+sudo env PATH=$PATH taskset -c 0-7 ./ltrace 885177 pool 8 > pool.txt 2>&1
+sudo env PATH=$PATH taskset -c 0-7 ./ltrace 871952 locks 8 > locks.txt 2>&1
+
+# then: kill <pid> for each server above (cmdline checked first); no listener left on 8300-8399

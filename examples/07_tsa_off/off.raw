@@ -1,0 +1,100 @@
+00:21:08  SLOW 123 ms: poll 98%  (tick)
+00:21:09  SLOW 123 ms: poll 98%  (tick)
+00:21:09  SLOW 123 ms: poll 98%  (tick)
+00:21:09  SLOW 123 ms: poll 98%  (tick)
+00:21:09  SLOW 123 ms: poll 98%  (tick)
+00:21:09  SLOW 123 ms: poll 98%  (tick)
+00:21:10  SLOW 123 ms: poll 98%  (tick)
+00:21:10  SLOW 123 ms: poll 98%  (tick)
+00:21:10  SLOW 122 ms: poll 98%  (tick)
+00:21:10  SLOW 122 ms: poll 98%  (tick)
+00:21:10  SLOW 122 ms: poll 98%  (tick)
+00:21:11  SLOW 123 ms: poll 98%  (tick)
+00:21:11  SLOW 123 ms: poll 98%  (tick)
+00:21:11  SLOW 123 ms: poll 98%  (tick)
+00:21:11  SLOW 123 ms: poll 99%  (tick)
+00:21:11  SLOW 123 ms: poll 98%  (tick)
+00:21:12  SLOW 123 ms: poll 98%  (tick)
+00:21:12  SLOW 123 ms: poll 98%  (tick)
+00:21:12  SLOW 123 ms: poll 98%  (tick)
+00:21:12  SLOW 123 ms: poll 98%  (tick)
+  (+4 more SLOW)
+00:21:13  SLOW 123 ms: poll 98%  (tick)
+00:21:13  SLOW 123 ms: poll 98%  (tick)
+00:21:14  SLOW 123 ms: run 1% poll 98%  (tick)
+00:21:14  SLOW 123 ms: poll 98%  (tick)
+00:21:14  SLOW 123 ms: poll 98%  (tick)
+00:21:14  SLOW 123 ms: poll 98%  (tick)
+00:21:14  SLOW 123 ms: poll 98%  (tick)
+00:21:15  SLOW 123 ms: poll 98%  (tick)
+00:21:15  SLOW 123 ms: poll 98%  (tick)
+00:21:15  SLOW 123 ms: run 1% poll 98%  (tick)
+00:21:15  SLOW 123 ms: poll 98%  (tick)
+00:21:15  SLOW 123 ms: poll 89% other 9%  (tick)
+00:21:16  SLOW 123 ms: run 99%  (tick)
+
+== Off-CPU ms, by class (runq and idle are not drawn)
+  runq         21
+  idle      24155
+  lock          0
+  poll       4376
+  file          0
+  fault         0
+  child         0
+  sleep         0
+  other        98
+
+== folded ns total 4475041666: blocked (off-CPU) ns, by thread, class, q frames, kernel
+4376209397 main;poll;
+        finish_task_switch.isra.0+5
+        schedule+51
+        schedule_hrtimeout_range_clock+226
+        schedule_hrtimeout_range+19
+        do_poll.constprop.0+793
+        do_sys_poll+495
+        __x64_sys_poll+199
+        x64_sys_call+5383
+        do_syscall_64+135
+        entry_SYSCALL_64_after_hwframe+120
+{system"sleep 0.12";`ok}{v:scoreLocal 2000000;r:fetchRisk[];(v;r)}{lastEnrich::enrichTick[]}
+11870372 main;other;
+        finish_task_switch.isra.0+5
+        schedule+51
+        schedule_timeout+343
+        __wait_for_common+149
+        wait_for_completion_state+33
+        kernel_clone+718
+        __do_sys_clone3+246
+        __x64_sys_clone3+22
+        x64_sys_call+7242
+        do_syscall_64+135
+        entry_SYSCALL_64_after_hwframe+120
+{system"sleep 0.12";`ok}{v:scoreLocal 2000000;r:fetchRisk[];(v;r)}{lastEnrich::enrichTick[]}
+76186689 main;other;
+        finish_task_switch.isra.0+5
+        schedule+51
+        schedule_hrtimeout_range_clock+226
+        schedule_hrtimeout_range+19
+        do_select+1746
+        core_sys_select+1014
+        do_pselect.constprop.0+233
+        __x64_sys_pselect6+104
+        x64_sys_call+3847
+        do_syscall_64+135
+        entry_SYSCALL_64_after_hwframe+120
+(top level)
+10775208 main;other;
+        finish_task_switch.isra.0+5
+        schedule+51
+        schedule_hrtimeout_range_clock+226
+        schedule_hrtimeout_range+19
+        do_poll.constprop.0+793
+        do_sys_poll+495
+        __x64_sys_poll+199
+        x64_sys_call+5383
+        do_syscall_64+135
+        entry_SYSCALL_64_after_hwframe+120
+{system"sleep 0.12";`ok}{v:scoreLocal 2000000;r:fetchRisk[];(v;r)}{lastEnrich::enrichTick[]}
+== end
+
+

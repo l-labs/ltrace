@@ -1,0 +1,89 @@
+### $ sudo ./ltrace 863567 clients 12
+ltrace: clients on L 863567 for 12s; Ctrl-C stops and prints
+Attached 5 probes
+00:19:32  SOURCE          EVALS     /S  BUSY MS  SHARE   MAX MS  SLOWEST
+  sync     h5         500    100        0     0%        0  quote 7
+  sync     h6          25      5     1700    99%       70  auditedQuote 7
+00:19:37  SOURCE          EVALS     /S  BUSY MS  SHARE   MAX MS  SLOWEST
+  sync     h5         500    100        0     0%        0  quote 7
+  sync     h6          25      5     1699    99%       70  auditedQuote 7
+
+== Session, by source
+  SOURCE          EVALS  BUSY MS  SHARE   MAX MS  SLOWEST
+  sync     h6          58     3944    99%       70  auditedQuote 7
+  sync     h5        1160        1     0%        0  quote 7
+
+### $ sudo ./ltrace 863567 evals 10
+ltrace: evals on L 863567 for 10s; Ctrl-C stops and prints
+Attached 4 probes
+00:19:39  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:39  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:39  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:40  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:40  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:40  SLOW      68 ms  sync    h6    auditedQuote 7
+00:19:40  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:40  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:41  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:41  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:41  SLOW      68 ms  sync    h6    auditedQuote 7
+00:19:41  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:41  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:42  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:42  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:42  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:42  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:42  SLOW      68 ms  sync    h6    auditedQuote 7
+00:19:43  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:43  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:44  evals 525 (105/s)  avg 3235 us  max 70342 us: auditedQuote 7
+  (+5 more SLOW)
+00:19:44  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:44  SLOW      68 ms  sync    h6    auditedQuote 7
+00:19:44  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:45  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:45  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:45  SLOW      69 ms  sync    h6    auditedQuote 7
+00:19:45  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:45  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:46  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:46  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:46  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:46  SLOW      68 ms  sync    h6    auditedQuote 7
+00:19:46  SLOW      69 ms  sync    h6    auditedQuote 7
+00:19:47  SLOW      68 ms  sync    h6    auditedQuote 7
+00:19:47  SLOW      68 ms  sync    h6    auditedQuote 7
+00:19:47  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:47  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:47  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:48  SLOW      67 ms  sync    h6    auditedQuote 7
+00:19:48  SLOW      67 ms  sync    h6    auditedQuote 7
+
+== Eval latency (us), by kind
+@latency_us[sync]:
+[0]                  901 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[1]                    9 |                                                    |
+[2, 4)                 0 |                                                    |
+[4, 8)                 2 |                                                    |
+[8, 16)                0 |                                                    |
+[16, 32)              48 |@@                                                  |
+[32, 64)               0 |                                                    |
+[64, 128)              0 |                                                    |
+[128, 256)             0 |                                                    |
+[256, 512)             0 |                                                    |
+[512, 1K)              0 |                                                    |
+[1K, 2K)               0 |                                                    |
+[2K, 4K)               0 |                                                    |
+[4K, 8K)               0 |                                                    |
+[8K, 16K)              0 |                                                    |
+[16K, 32K)             0 |                                                    |
+[32K, 64K)             0 |                                                    |
+[64K, 128K)           48 |@@                                                  |
+
+
+== Evals, by handle and kind
+@evals[6, sync]: 48
+@evals[5, sync]: 960
+
+== Slow evals (>50ms), by total ms
+@slow_ms[auditedQuote 7]: 3258

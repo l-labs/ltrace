@@ -1,0 +1,162 @@
+### $ sudo ./ltrace 870013 tsa 8
+ltrace: tsa on L 870013 for 8s; Ctrl-C stops and prints
+Attached 12 probes
+00:21:00  SLOW 123 ms: poll 98%  (tick)
+00:21:00  SLOW 123 ms: poll 98%  (tick)
+00:21:00  SLOW 123 ms: poll 98%  (tick)
+00:21:00  SLOW 123 ms: poll 98%  (tick)
+00:21:01  SLOW 123 ms: poll 98%  (tick)
+00:21:01  SLOW 123 ms: poll 99%  (tick)
+00:21:01  SLOW 123 ms: poll 99%  (tick)
+00:21:01  SLOW 123 ms: poll 98%  (tick)
+00:21:01  SLOW 123 ms: run 1% poll 98%  (tick)
+00:21:02  SLOW 123 ms: poll 98%  (tick)
+00:21:02  SLOW 123 ms: poll 98%  (tick)
+00:21:02  SLOW 123 ms: poll 98%  (tick)
+00:21:02  SLOW 123 ms: poll 98%  (tick)
+00:21:02  SLOW 123 ms: poll 98%  (tick)
+00:21:03  SLOW 123 ms: poll 98%  (tick)
+00:21:03  SLOW 123 ms: poll 99%  (tick)
+00:21:03  SLOW 123 ms: poll 98%  (tick)
+00:21:03  SLOW 123 ms: poll 99%  (tick)
+00:21:03  SLOW 123 ms: poll 98%  (tick)
+00:21:04  SLOW 123 ms: poll 98%  (tick)
+00:21:05  %          run runq idle lock poll file fault child sleep other
+  main          0    0   38    0   60    0    0    0    0    0
+  pool ( 3)     1    0   98    0    0    0    0    0    0    0
+  (+4 more SLOW)
+00:21:05  SLOW 123 ms: poll 98%  (tick)
+00:21:05  SLOW 122 ms: poll 99%  (tick)
+00:21:05  SLOW 123 ms: poll 99%  (tick)
+00:21:05  SLOW 122 ms: poll 99%  (tick)
+00:21:05  SLOW 122 ms: poll 98%  (tick)
+00:21:06  SLOW 122 ms: poll 99%  (tick)
+00:21:06  SLOW 123 ms: poll 98%  (tick)
+00:21:06  SLOW 122 ms: poll 98%  (tick)
+00:21:06  SLOW 123 ms: poll 99%  (tick)
+00:21:06  SLOW 123 ms: poll 98%  (tick)
+00:21:07  SLOW 122 ms: poll 98%  (tick)
+00:21:07  SLOW 123 ms: poll 99%  (tick)
+00:21:07  SLOW 122 ms: poll 49% other 50%  (tick)
+
+== Per thread: ms seen, then % per class; open ms: off CPU at stop
+  tid      role       ms   run runq idle lock poll file fault child sleep other  open
+  870049   pool     7202     1    0   98    0    0    0    0    0    0    0   309
+  870013   main     7518     2    0   37    0   59    0    0    0    0    0   188
+  870047   pool     7202     1    0   98    0    0    0    0    0    0    0   309
+  870048   pool     7202     1    0   98    0    0    0    0    0    0    0   309
+
+== Run-queue wait (us)
+@runq_us:
+[2, 4)                 1 |@@@@                                                |
+[4, 8)                 0 |                                                    |
+[8, 16)               11 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[16, 32)               1 |@@@@                                                |
+[32, 64)               9 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@          |
+[64, 128)              1 |@@@@                                                |
+[128, 256)             2 |@@@@@@@@@                                           |
+
+
+largest (idle aside): poll; next: ipc and clients, or off for a system command
+
+### $ sudo ./ltrace 870013 off 8
+ltrace: off on L 870013 for 8s; Ctrl-C stops and prints
+Attached 12 probes
+00:21:08  SLOW 123 ms: poll 98%  (tick)
+00:21:09  SLOW 123 ms: poll 98%  (tick)
+00:21:09  SLOW 123 ms: poll 98%  (tick)
+00:21:09  SLOW 123 ms: poll 98%  (tick)
+00:21:09  SLOW 123 ms: poll 98%  (tick)
+00:21:09  SLOW 123 ms: poll 98%  (tick)
+00:21:10  SLOW 123 ms: poll 98%  (tick)
+00:21:10  SLOW 123 ms: poll 98%  (tick)
+00:21:10  SLOW 122 ms: poll 98%  (tick)
+00:21:10  SLOW 122 ms: poll 98%  (tick)
+00:21:10  SLOW 122 ms: poll 98%  (tick)
+00:21:11  SLOW 123 ms: poll 98%  (tick)
+00:21:11  SLOW 123 ms: poll 98%  (tick)
+00:21:11  SLOW 123 ms: poll 98%  (tick)
+00:21:11  SLOW 123 ms: poll 99%  (tick)
+00:21:11  SLOW 123 ms: poll 98%  (tick)
+00:21:12  SLOW 123 ms: poll 98%  (tick)
+00:21:12  SLOW 123 ms: poll 98%  (tick)
+00:21:12  SLOW 123 ms: poll 98%  (tick)
+00:21:12  SLOW 123 ms: poll 98%  (tick)
+  (+4 more SLOW)
+00:21:13  SLOW 123 ms: poll 98%  (tick)
+00:21:13  SLOW 123 ms: poll 98%  (tick)
+00:21:14  SLOW 123 ms: run 1% poll 98%  (tick)
+00:21:14  SLOW 123 ms: poll 98%  (tick)
+00:21:14  SLOW 123 ms: poll 98%  (tick)
+00:21:14  SLOW 123 ms: poll 98%  (tick)
+00:21:14  SLOW 123 ms: poll 98%  (tick)
+00:21:15  SLOW 123 ms: poll 98%  (tick)
+00:21:15  SLOW 123 ms: poll 98%  (tick)
+00:21:15  SLOW 123 ms: run 1% poll 98%  (tick)
+00:21:15  SLOW 123 ms: poll 98%  (tick)
+00:21:15  SLOW 123 ms: poll 89% other 9%  (tick)
+00:21:16  SLOW 123 ms: run 99%  (tick)
+
+== Off-CPU ms, by class (runq and idle are not drawn)
+  runq         21
+  idle      24155
+  lock          0
+  poll       4376
+  file          0
+  fault         0
+  child         0
+  sleep         0
+  other        98
+
+== folded ns total 4475041666: blocked (off-CPU) ns, by thread, class, q frames, kernel
+4376209397 main;poll;
+        finish_task_switch.isra.0+5
+        schedule+51
+        schedule_hrtimeout_range_clock+226
+        schedule_hrtimeout_range+19
+        do_poll.constprop.0+793
+        do_sys_poll+495
+        __x64_sys_poll+199
+        x64_sys_call+5383
+        do_syscall_64+135
+        entry_SYSCALL_64_after_hwframe+120
+{system"sleep 0.12";`ok}{v:scoreLocal 2000000;r:fetchRisk[];(v;r)}{lastEnrich::enrichTick[]}
+11870372 main;other;
+        finish_task_switch.isra.0+5
+        schedule+51
+        schedule_timeout+343
+        __wait_for_common+149
+        wait_for_completion_state+33
+        kernel_clone+718
+        __do_sys_clone3+246
+        __x64_sys_clone3+22
+        x64_sys_call+7242
+        do_syscall_64+135
+        entry_SYSCALL_64_after_hwframe+120
+{system"sleep 0.12";`ok}{v:scoreLocal 2000000;r:fetchRisk[];(v;r)}{lastEnrich::enrichTick[]}
+76186689 main;other;
+        finish_task_switch.isra.0+5
+        schedule+51
+        schedule_hrtimeout_range_clock+226
+        schedule_hrtimeout_range+19
+        do_select+1746
+        core_sys_select+1014
+        do_pselect.constprop.0+233
+        __x64_sys_pselect6+104
+        x64_sys_call+3847
+        do_syscall_64+135
+        entry_SYSCALL_64_after_hwframe+120
+(top level)
+10775208 main;other;
+        finish_task_switch.isra.0+5
+        schedule+51
+        schedule_hrtimeout_range_clock+226
+        schedule_hrtimeout_range+19
+        do_poll.constprop.0+793
+        do_sys_poll+495
+        __x64_sys_poll+199
+        x64_sys_call+5383
+        do_syscall_64+135
+        entry_SYSCALL_64_after_hwframe+120
+{system"sleep 0.12";`ok}{v:scoreLocal 2000000;r:fetchRisk[];(v;r)}{lastEnrich::enrichTick[]}
+== end

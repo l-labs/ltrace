@@ -1,0 +1,10 @@
+# Linux host (Zen 5, 16 cores; everything pinned to cpus 0-7). Work dir 07_tsa_off
+export PATH=/path/to/bpftrace-v0.27.1:$PATH   # ltrace needs bpftrace v0.27.1 (sudo ./ltrace setup installs it)
+
+(cd 07_tsa_off; ulimit -v 4000000; exec taskset -c 0-7 l work.q -p 8307 -s 8 > work.log 2>&1 < /dev/null) &   # pid 870013
+
+sudo env PATH=$PATH taskset -c 0-7 ./ltrace 870013 tsa 8 > tsa.txt 2>&1
+sudo env PATH=$PATH taskset -c 0-7 ./ltrace 870013 off 8 > off.raw 2> off.raw.err
+./ltrace svg off.raw > off.svg; ./ltrace fold off.raw > off.folded
+
+# then: kill <pid> for each server above (cmdline checked first); no listener left on 8300-8399

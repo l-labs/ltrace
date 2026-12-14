@@ -1,0 +1,75 @@
+### $ sudo ./ltrace 866777 decodes 8
+ltrace: decodes on L 866777 for 8s; Ctrl-C stops and prints
+Attached 6 probes
+00:20:11  WHOLE  sym:dict:2b  1000000 lanes  286 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:12  WHOLE  sym:dict:2b  1000000 lanes  285 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:12  WHOLE  sym:dict:2b  1000000 lanes  282 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:12  WHOLE  sym:dict:2b  1000000 lanes  286 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:12  WHOLE  sym:dict:2b  1000000 lanes  286 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:12  WHOLE  sym:dict:2b  1000000 lanes  467 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:12  WHOLE  sym:dict:2b  1000000 lanes  284 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:12  WHOLE  sym:dict:2b  1000000 lanes  434 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:12  WHOLE  sym:dict:2b  1000000 lanes  284 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:12  WHOLE  sym:dict:2b  1000000 lanes  288 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:12  WHOLE  sym:dict:2b  1000000 lanes  288 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:13  WHOLE  sym:dict:2b  1000000 lanes  325 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:13  WHOLE  sym:dict:2b  1000000 lanes  285 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:13  WHOLE  sym:dict:2b  1000000 lanes  317 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:13  WHOLE  sym:dict:2b  1000000 lanes  287 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:13  WHOLE  sym:dict:2b  1000000 lanes  292 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:13  WHOLE  sym:dict:2b  1000000 lanes  284 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:13  WHOLE  sym:dict:2b  1000000 lanes  283 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:13  WHOLE  sym:dict:2b  1000000 lanes  286 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:13  WHOLE  sym:dict:2b  1000000 lanes  285 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:16  decodes 50  whole 50  lanes 50000000
+  (+30 more WHOLE)
+00:20:16  WHOLE  sym:dict:2b  1000000 lanes  284 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:17  WHOLE  sym:dict:2b  1000000 lanes  287 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:17  WHOLE  sym:dict:2b  1000000 lanes  285 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:17  WHOLE  sym:dict:2b  1000000 lanes  283 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:17  WHOLE  sym:dict:2b  1000000 lanes  340 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:17  WHOLE  sym:dict:2b  1000000 lanes  322 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:17  WHOLE  sym:dict:2b  1000000 lanes  287 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:17  WHOLE  sym:dict:2b  1000000 lanes  285 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:17  WHOLE  sym:dict:2b  1000000 lanes  282 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:17  WHOLE  sym:dict:2b  1000000 lanes  287 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:17  WHOLE  sym:dict:2b  1000000 lanes  285 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:18  WHOLE  sym:dict:2b  1000000 lanes  291 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:18  WHOLE  sym:dict:2b  1000000 lanes  293 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:18  WHOLE  sym:dict:2b  1000000 lanes  283 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:18  WHOLE  sym:dict:2b  1000000 lanes  283 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:18  WHOLE  sym:dict:2b  1000000 lanes  282 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:18  WHOLE  sym:dict:2b  1000000 lanes  295 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:18  WHOLE  sym:dict:2b  1000000 lanes  283 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:18  WHOLE  sym:dict:2b  1000000 lanes  293 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+00:20:18  WHOLE  sym:dict:2b  1000000 lanes  377 us  main  in {ws::wireSize venues rc::rowCount venues};wireSize  eval: (tick)
+
+== Decode time (us), by codec
+@decode_us[sym:dict:2b]:
+[256, 512)            70 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+
+
+== Lanes decoded, by codec
+@lanes[sym:dict:2b]: 70000000
+
+== Whole columns, by codec, q stack, eval
+@whole[sym:dict:2b, {ws::wireSize venues rc::rowCount venues};wireSize, (tick)]: 70
+
+== folded ns total 20667720: whole-column decode ns, by codec and q stack
+20667720 sym:dict:2b;{ws::wireSize venues rc::rowCount venues};wireSize
+== end
+
+### $ sudo ./ltrace 866777 bangs 8
+ltrace: bangs on L 866777 for 8s; Ctrl-C stops and prints
+Attached 7 probes
+00:20:24  doors 50 (10/s)  105460 us
+
+== Door time (us), by N (-2147483648 is 0N!)
+@door_us[8]:
+[1K, 2K)              45 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[2K, 4K)              31 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@                 |
+
+
+== Calls, total us and raises, by N and q function
+@calls[8, wireSize]: 76
+@total_us[8, wireSize]: 158742

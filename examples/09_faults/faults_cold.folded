@@ -1,0 +1,2 @@
+main;{.Q.gc[] dropCache[] tot::scanPrice p};{sum get x} 3800
+pool;(worker) 12900

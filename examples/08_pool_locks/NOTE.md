@@ -1,0 +1,3 @@
+Shows `pool` (pool.q) and `locks` (locks.q), two separate processes. In `pool`, 7 slots are `busy 18.5%` with `skew 5.3x`. `@busy_us[4]: 7642189` over a 7.65 s span while the other six slots are busy 0.04-0.74 s: one 80-unit shard (35 ms tasks) makes every wave wait.
+In `locks`, 8 workers making new symbols wait on the `sym` lock: `lock waits 33173 (6634/s) 1797355 us waited` in one 5 s interval. `@wait_total_us[sym, ...{count `$"ord_",/:string x+til 10000}]` totals 2.78 s in 8 s. Most waits are 0 us, but about 12k fall in 32-512 us, and none crosses the 10 ms LONG WAIT line.
+Note: `@lanes` under `peach` is the planned split, not the jobs each slot ran (PROBES.md).

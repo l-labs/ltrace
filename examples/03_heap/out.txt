@@ -1,0 +1,55 @@
+### $ sudo ./ltrace 883689 heap 15
+ltrace: heap on L 883689 for 15s; Ctrl-C stops and prints
+Attached 6 probes
+00:23:44  GROW  +    2080 KB  small  heap     18 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:45  GROW  +    4096 KB  large  heap     22 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:45  GROW  +    2080 KB  small  heap     24 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:45  GROW  +    2080 KB  small  heap     26 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:46  GROW  +    4096 KB  large  heap     30 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:46  GROW  +    2080 KB  small  heap     32 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:47  GROW  +    4096 KB  large  heap     36 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:47  GROW  +    2080 KB  small  heap     38 MB  main    in {ingest[]};ingest;report  [(tick)]
+00:23:47  GROW  +    2080 KB  small  heap     40 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:48  GROW  +    4096 KB  large  heap     44 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:48  GROW  +    2080 KB  small  heap     46 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:49  GROW  +    4096 KB  large  heap     50 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:49  GROW  +    2080 KB  small  heap     52 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:49  heap 52 MB  +37120 KB in 5s (7424 KB/s), 13 growths
+00:23:49  GROW  +    2080 KB  small  heap     54 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:50  GROW  +    4096 KB  large  heap     58 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:50  GROW  +    2080 KB  small  heap     60 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:51  GROW  +    4096 KB  large  heap     64 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:51  GROW  +    2080 KB  small  heap     66 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:51  GROW  +    2080 KB  small  heap     68 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:52  GROW  +    4096 KB  large  heap     72 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:52  GROW  +    2080 KB  small  heap     74 MB  main    in {ingest[]};ingest;report  [(tick)]
+00:23:53  GROW  +    4096 KB  large  heap     78 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:53  GROW  +    2080 KB  small  heap     80 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:53  GROW  +    2080 KB  small  heap     82 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:54  GROW  +    4096 KB  large  heap     86 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:54  heap 86 MB  +35040 KB in 5s (7008 KB/s), 12 growths
+00:23:54  GROW  +    2080 KB  small  heap     88 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:55  GROW  +    4096 KB  large  heap     92 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:55  GROW  +    2080 KB  small  heap     94 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:55  GROW  +    2080 KB  small  heap     96 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:56  GROW  +    4096 KB  large  heap    100 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:56  GROW  +    2080 KB  small  heap    102 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:57  GROW  +    4096 KB  large  heap    106 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:57  GROW  +    2080 KB  small  heap    108 MB  main    in {ingest[]};ingest;report  [(tick)]
+00:23:57  GROW  +    2080 KB  small  heap    110 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:58  GROW  +    4096 KB  large  heap    114 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:58  GROW  +    2080 KB  small  heap    116 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+00:23:59  GROW  +    4096 KB  large  heap    120 MB  main    in {ingest[]};ingest;saveBatch;makeMarks  [(tick)]
+
+== Heap grown (KB), session total, then by q stack, eval and kind
+@total_kb: 107200
+@grown_kb_by_qstack[{ingest[]};ingest;report]: 6240
+@grown_kb_by_qstack[{ingest[]};ingest;saveBatch;makeMarks]: 100960
+@grown_kb_by_eval[tick]: 107200
+@grown_kb_by_kind[small]: 45760
+@grown_kb_by_kind[large]: 61440
+
+== folded KB total 107200: heap growth (KB), by q stack
+6240 {ingest[]};ingest;report
+100960 {ingest[]};ingest;saveBatch;makeMarks
+== end

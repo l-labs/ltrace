@@ -1,0 +1,11 @@
+### $ sudo ./ltrace 884633 errors 8
+ltrace: errors on L 884633 for 8s; Ctrl-C stops and prints
+Attached 6 probes
+00:24:02  ERR  'badqty  in {runImport[]};runImport;importLots;safeQty;readQty  eval: (tick)
+00:24:07  errors 8000 (1600/s)  latest 'badqty
+
+== Errors, by text and q stack
+@errors[badqty, {runImport[]};runImport;importLots;safeQty;readQty]: 12400
+
+== Errors, by text and eval
+@errors_by_eval[badqty, (tick)]: 12400

@@ -1,0 +1,19 @@
+### $ sudo ./ltrace 886690 ipc 10
+ltrace: ipc on L 886690 for 10s; Ctrl-C stops and prints
+Attached 15 probes
+00:24:46  tx 47641 KB  rx 0 KB  calls 62  tx full 31 (rx empty 0)  EOF 0  errors 0
+00:24:51  tx 46618 KB  rx 0 KB  calls 60  tx full 30 (rx empty 0)  EOF 0  errors 0
+
+== Bytes and calls, by handle (fd) and direction
+@bytes[4, tx]: 96521942
+@calls[4, tx]: 122
+
+== Message bytes, by direction
+@msg_bytes[tx]:
+[1M, 2M)              61 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+
+
+== EAGAIN (tx: buffer full; rx: nothing yet), EOFs and errors (by errno), by handle
+@eagain[4, tx]: 61
+
+== Failed descriptor calls, by call and errno

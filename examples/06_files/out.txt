@@ -1,0 +1,77 @@
+### $ sudo ./ltrace 868856 files 10
+ltrace: files on L 868856 for 10s; Ctrl-C stops and prints
+Attached 7 probes
+00:20:47  LOAD  d2      13.3 ms incl      13.3 ms self  warm.q
+00:20:47  LOAD  d1      14.9 ms incl       1.5 ms self  06_files/hdb
+00:20:48  LOAD  d2      11.4 ms incl      11.4 ms self  warm.q
+00:20:48  LOAD  d1      13.0 ms incl       1.5 ms self  06_files/hdb
+00:20:48  LOAD  d2      11.4 ms incl      11.4 ms self  warm.q
+00:20:48  LOAD  d1      12.9 ms incl       1.4 ms self  06_files/hdb
+00:20:49  LOAD  d2      12.5 ms incl      12.5 ms self  warm.q
+00:20:49  LOAD  d1      14.0 ms incl       1.4 ms self  06_files/hdb
+00:20:50  LOAD  d2      16.3 ms incl      16.3 ms self  warm.q
+00:20:50  LOAD  d1      17.8 ms incl       1.5 ms self  06_files/hdb
+00:20:50  LOAD  d2      15.5 ms incl      15.5 ms self  warm.q
+00:20:50  LOAD  d1      17.0 ms incl       1.5 ms self  06_files/hdb
+00:20:51  LOAD  d2      12.1 ms incl      12.1 ms self  warm.q
+00:20:51  LOAD  d1      13.8 ms incl       1.6 ms self  06_files/hdb
+00:20:51  LOAD  d2      15.7 ms incl      15.7 ms self  warm.q
+00:20:51  LOAD  d1      17.4 ms incl       1.6 ms self  06_files/hdb
+00:20:52  reads 64 (12/s)  5126 us
+00:20:52  LOAD  d2      12.5 ms incl      12.5 ms self  warm.q
+00:20:52  LOAD  d1      14.0 ms incl       1.4 ms self  06_files/hdb
+00:20:53  LOAD  d2      12.9 ms incl      12.9 ms self  warm.q
+00:20:53  LOAD  d1      14.5 ms incl       1.5 ms self  06_files/hdb
+00:20:53  LOAD  d2      10.7 ms incl      10.7 ms self  warm.q
+00:20:53  LOAD  d1      12.2 ms incl       1.5 ms self  06_files/hdb
+00:20:54  LOAD  d2      16.0 ms incl      16.0 ms self  warm.q
+00:20:54  LOAD  d1      17.4 ms incl       1.4 ms self  06_files/hdb
+00:20:54  LOAD  d2      10.8 ms incl      10.8 ms self  warm.q
+00:20:54  LOAD  d1      12.3 ms incl       1.5 ms self  06_files/hdb
+00:20:55  LOAD  d2      14.0 ms incl      14.0 ms self  warm.q
+00:20:55  LOAD  d1      15.5 ms incl       1.5 ms self  06_files/hdb
+00:20:56  LOAD  d2      12.8 ms incl      12.8 ms self  warm.q
+00:20:56  LOAD  d1      14.4 ms incl       1.5 ms self  06_files/hdb
+00:20:56  LOAD  d2      12.1 ms incl      12.1 ms self  warm.q
+00:20:56  LOAD  d1      13.6 ms incl       1.5 ms self  06_files/hdb
+
+== Loads, by self us (nested loads taken out), then inclusive us
+@load_self_us[06_files/hdb]: 24663
+@load_self_us[warm.q]: 210919
+@load_incl_us[warm.q]: 210919
+@load_incl_us[06_files/hdb]: 235582
+
+== Read latency (us, outermost reads)
+@read_us:
+[8, 16)               23 |@@@@@@@@@@@@@@@@@@@@                                |
+[16, 32)              57 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[32, 64)               6 |@@@@@                                               |
+[64, 128)              8 |@@@@@@@                                             |
+[128, 256)            26 |@@@@@@@@@@@@@@@@@@@@@@@                             |
+[256, 512)             8 |@@@@@@@                                             |
+
+
+== Reads, by total us, count and q stack
+@read_us_by_path[./2026.01.03/trade/.d]: 191
+@read_us_by_path[./2026.01.01/trade/sz]: 359
+@read_us_by_path[warm.q]: 366
+@read_us_by_path[./2026.01.03/trade/px]: 473
+@read_us_by_path[./2026.01.02/trade/px]: 529
+@read_us_by_path[./2026.01.01/trade/px]: 1288
+@read_us_by_path[./2026.01.03/trade/sz]: 3169
+@read_us_by_path[./2026.01.02/trade/sz]: 3206
+@reads[warm.q]: 16
+@reads[./2026.01.03/trade/px]: 16
+@reads[./2026.01.03/trade/sz]: 16
+@reads[./2026.01.01/trade/px]: 16
+@reads[./2026.01.03/trade/.d]: 16
+@reads[./2026.01.01/trade/sz]: 16
+@reads[./2026.01.02/trade/px]: 16
+@reads[./2026.01.02/trade/sz]: 16
+@reads_by_qstack[worker]: 64
+@reads_by_qstack[{reloadHdb[]};reloadHdb]: 64
+
+== folded ns total 9584622: read ns (outermost reads), by q stack
+2205386 {reloadHdb[]};reloadHdb
+7379236 (worker)
+== end

@@ -1,0 +1,3 @@
+Shows `top` -> `calls` -> `cpu`: the risk report calls `meanMove` 40 times per report on unchanged input. In `calls`, `@calls[meanMove]: 3412` against `@calls[riskReport]: 85`, and `@self_us[meanMove]: 3703047` out of `@incl_us[.z.ts]: 3714564` (99.7% self). The top-level functions carry inclusive time only.
+In `cpu.svg`/`cpu.folded`, 668 of the main thread's 673 samples sit in `...;{x*meanMove px};{avg log 1+x}`. The pool's 2005 samples are `(worker)` with no q frame, because they run the `avg`/`log` kernels for that same call.
+After the fix (`fix.q`, `calls_fixed.txt`): `@calls[meanMove]: 94`, `@self_us[meanMove]: 153323`, 24x less time for the same report.

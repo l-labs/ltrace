@@ -1,0 +1,8 @@
+# Linux host (Zen 5, 16 cores; everything pinned to cpus 0-7). Work dir 05_errors
+export PATH=/path/to/bpftrace-v0.27.1:$PATH   # ltrace needs bpftrace v0.27.1 (sudo ./ltrace setup installs it)
+
+(cd 05_errors; ulimit -v 4000000; exec taskset -c 0-7 l work.q -p 8305 -s 8 > work.log 2>&1 < /dev/null) &   # pid 884633
+
+sudo env PATH=$PATH taskset -c 0-7 ./ltrace 884633 errors 8 > errors.txt 2>&1
+
+# then: kill <pid> for each server above (cmdline checked first); no listener left on 8300-8399

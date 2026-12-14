@@ -1,0 +1,69 @@
+00:18:44  main  98%  pool  209% (3 thr)  kernel   1%  samples 305
+00:18:45  main  69%  pool  211% (3 thr)  kernel   2%  samples 278
+00:18:46  main  69%  pool  225% (3 thr)  kernel   0%  samples 292
+00:18:47  main  70%  pool  218% (3 thr)  kernel   1%  samples 286
+00:18:48  main  70%  pool  232% (3 thr)  kernel   1%  samples 300
+00:18:49  main  65%  pool  218% (3 thr)  kernel   3%  samples 281
+00:18:50  main  75%  pool  226% (3 thr)  kernel   0%  samples 299
+00:18:51  main  74%  pool  237% (3 thr)  kernel   1%  samples 309
+00:18:52  main  74%  pool  226% (3 thr)  kernel   1%  samples 298
+
+== Samples at 99 Hz, by thread (kernel: of those, in the kernel)
+@thr[860052]: 648
+@thr[860051]: 659
+@thr[860049]: 673
+@thr[860053]: 704
+@thk[860051]: 1
+@thk[860053]: 1
+@thk[860049]: 4
+@thk[860052]: 4
+
+== folded samples total 2684: on-CPU samples at 99 Hz, by thread, q frames, kernel
+2 pool
+        irqentry_exit_to_user_mode+138
+        irqentry_exit+67
+        sysvec_apic_timer_interrupt+75
+        asm_sysvec_apic_timer_interrupt+27
+(worker)
+2 main
+        _raw_spin_unlock_irqrestore+33
+        try_to_wake_up+283
+        wake_up_q+80
+        futex_wake+359
+        do_futex+398
+        __x64_sys_futex+298
+        x64_sys_call+273
+        do_syscall_64+135
+        entry_SYSCALL_64_after_hwframe+120
+{avg log 1+x}{x*meanMove px}k){x'y}{sum bookRisk each 1+til 40}{rpt::riskReport[]}
+1 main
+(top level)
+2 pool
+        handle_softirqs+116
+        __irq_exit_rcu+217
+        irq_exit_rcu+14
+        sysvec_apic_timer_interrupt+64
+        asm_sysvec_apic_timer_interrupt+27
+(worker)
+2 pool
+        __schedule+1423
+        schedule+51
+        do_sched_yield+159
+        __do_sys_sched_yield+14
+        x64_sys_call+2271
+        do_syscall_64+135
+        entry_SYSCALL_64_after_hwframe+120
+(worker)
+668 main
+{avg log 1+x}{x*meanMove px}k){x'y}{sum bookRisk each 1+til 40}{rpt::riskReport[]}
+2005 pool
+(worker)
+2 main
+        irqentry_exit_to_user_mode+138
+        irqentry_exit+67
+        sysvec_apic_timer_interrupt+75
+        asm_sysvec_apic_timer_interrupt+27
+{avg log 1+x}{x*meanMove px}k){x'y}{sum bookRisk each 1+til 40}{rpt::riskReport[]}
+== end
+
+

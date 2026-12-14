@@ -1,0 +1,192 @@
+### $ sudo ./ltrace 860049 top 6
+ltrace: top on L 860049 for 6s; Ctrl-C stops and prints
+Attached 11 probes
+-- 00:18:33
+evals    32 (16/s)  avg 50505 us  max 68416 us: (tick)
+q fns    1423 calls; top by inclusive us:
+@fn_us[bookRisk]: 1614776
+@fn_us[riskReport]: 1615791
+@fn_us[.z.ts]: 1615938
+@fn_us[meanMove]: 1675469
+pool     4 slots  10620 tasks  busy 57.9%
+-- 00:18:35
+evals    34 (17/s)  avg 45759 us  max 57733 us: (tick)
+q fns    1442 calls; top by inclusive us:
+@fn_us[meanMove]: 1528332
+@fn_us[bookRisk]: 1554212
+@fn_us[riskReport]: 1555439
+@fn_us[.z.ts]: 1555618
+pool     4 slots  10716 tasks  busy 56.7%
+
+== Session: 84 evals
+Your q functions, by inclusive us
+@s_fn_us[bookRisk]: 4018346
+@s_fn_us[riskReport]: 4021225
+@s_fn_us[.z.ts]: 4021690
+@s_fn_us[meanMove]: 4095289
+Heap grown (KB), by q stack
+Errors, by text and q stack
+
+### $ sudo ./ltrace 860049 calls 6
+ltrace: calls on L 860049 for 6s; Ctrl-C stops and prints
+Attached 5 probes
+00:18:42  3747 q calls (749/s)
+
+== Your q functions, by self (exclusive) us
+@self_us[.z.ts]: 762
+@self_us[riskReport]: 1676
+@self_us[bookRisk]: 20079
+@self_us[meanMove]: 3703047
+
+== Your q functions, by calls
+@calls[riskReport]: 85
+@calls[bookRisk]: 85
+@calls[.z.ts]: 85
+@calls[meanMove]: 3412
+
+== Your q functions, by inclusive us
+@incl_us[meanMove]: 3703047
+@incl_us[bookRisk]: 3709338
+@incl_us[riskReport]: 3713802
+@incl_us[.z.ts]: 3714564
+
+== Spikiest: slowest single call (us)
+@max_us[meanMove]: 6888
+@max_us[bookRisk]: 60406
+@max_us[riskReport]: 60444
+@max_us[.z.ts]: 60453
+
+== L's own functions, by self us
+@own_self_us[.q.til]: 666
+@own_self_us[.q.each]: 2120
+
+== Latency (us) of your q functions (inclusive, per call)
+@lat_us[.z.ts]:
+[16K, 32K)             1 |                                                    |
+[32K, 64K)            84 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+
+@lat_us[bookRisk]:
+[16K, 32K)             1 |                                                    |
+[32K, 64K)            84 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+
+@lat_us[riskReport]:
+[16K, 32K)             1 |                                                    |
+[32K, 64K)            84 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+
+@lat_us[meanMove]:
+[512, 1K)           2491 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[1K, 2K)             750 |@@@@@@@@@@@@@@@                                     |
+[2K, 4K)             160 |@@@                                                 |
+[4K, 8K)              11 |                                                    |
+
+### $ sudo ./ltrace 860049 cpu 10
+ltrace: cpu on L 860049 for 10s; Ctrl-C stops and prints
+Attached 4 probes
+00:18:44  main  98%  pool  209% (3 thr)  kernel   1%  samples 305
+00:18:45  main  69%  pool  211% (3 thr)  kernel   2%  samples 278
+00:18:46  main  69%  pool  225% (3 thr)  kernel   0%  samples 292
+00:18:47  main  70%  pool  218% (3 thr)  kernel   1%  samples 286
+00:18:48  main  70%  pool  232% (3 thr)  kernel   1%  samples 300
+00:18:49  main  65%  pool  218% (3 thr)  kernel   3%  samples 281
+00:18:50  main  75%  pool  226% (3 thr)  kernel   0%  samples 299
+00:18:51  main  74%  pool  237% (3 thr)  kernel   1%  samples 309
+00:18:52  main  74%  pool  226% (3 thr)  kernel   1%  samples 298
+
+== Samples at 99 Hz, by thread (kernel: of those, in the kernel)
+@thr[860052]: 648
+@thr[860051]: 659
+@thr[860049]: 673
+@thr[860053]: 704
+@thk[860051]: 1
+@thk[860053]: 1
+@thk[860049]: 4
+@thk[860052]: 4
+
+== folded samples total 2684: on-CPU samples at 99 Hz, by thread, q frames, kernel
+2 pool
+        irqentry_exit_to_user_mode+138
+        irqentry_exit+67
+        sysvec_apic_timer_interrupt+75
+        asm_sysvec_apic_timer_interrupt+27
+(worker)
+2 main
+        _raw_spin_unlock_irqrestore+33
+        try_to_wake_up+283
+        wake_up_q+80
+        futex_wake+359
+        do_futex+398
+        __x64_sys_futex+298
+        x64_sys_call+273
+        do_syscall_64+135
+        entry_SYSCALL_64_after_hwframe+120
+{avg log 1+x}{x*meanMove px}k){x'y}{sum bookRisk each 1+til 40}{rpt::riskReport[]}
+1 main
+(top level)
+2 pool
+        handle_softirqs+116
+        __irq_exit_rcu+217
+        irq_exit_rcu+14
+        sysvec_apic_timer_interrupt+64
+        asm_sysvec_apic_timer_interrupt+27
+(worker)
+2 pool
+        __schedule+1423
+        schedule+51
+        do_sched_yield+159
+        __do_sys_sched_yield+14
+        x64_sys_call+2271
+        do_syscall_64+135
+        entry_SYSCALL_64_after_hwframe+120
+(worker)
+668 main
+{avg log 1+x}{x*meanMove px}k){x'y}{sum bookRisk each 1+til 40}{rpt::riskReport[]}
+2005 pool
+(worker)
+2 main
+        irqentry_exit_to_user_mode+138
+        irqentry_exit+67
+        sysvec_apic_timer_interrupt+75
+        asm_sysvec_apic_timer_interrupt+27
+{avg log 1+x}{x*meanMove px}k){x'y}{sum bookRisk each 1+til 40}{rpt::riskReport[]}
+== end
+
+### $ sudo ./ltrace 882234 calls 6
+ltrace: calls on L 882234 for 6s; Ctrl-C stops and prints
+Attached 5 probes
+00:23:40  332 q calls (66/s)
+
+== Your q functions, by self (exclusive) us
+@self_us[.z.ts]: 833
+@self_us[riskReport]: 3274
+@self_us[meanMove]: 153323
+
+== Your q functions, by calls
+@calls[.z.ts]: 94
+@calls[riskReport]: 94
+@calls[meanMove]: 94
+
+== Your q functions, by inclusive us
+@incl_us[meanMove]: 153323
+@incl_us[riskReport]: 157088
+@incl_us[.z.ts]: 157922
+
+== Spikiest: slowest single call (us)
+@max_us[meanMove]: 3154
+@max_us[riskReport]: 3207
+@max_us[.z.ts]: 3217
+
+== L's own functions, by self us
+@own_self_us[.q.til]: 490
+
+== Latency (us) of your q functions (inclusive, per call)
+@lat_us[.z.ts]:
+[1K, 2K)              79 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[2K, 4K)              15 |@@@@@@@@@                                           |
+
+@lat_us[meanMove]:
+[1K, 2K)              88 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[2K, 4K)               6 |@@@                                                 |
+
+@lat_us[riskReport]:
+[1K, 2K)              81 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[2K, 4K)              13 |@@@@@@@@                                            |

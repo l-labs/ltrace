@@ -1,0 +1,3 @@
+Shows `decodes` then `bangs`: a size-logging line decodes a compressed 1e6-symbol column (stored 250,184 bytes, 8,000,000 raw: work.log) on every tick.
+The story line is `WHOLE sym:dict:2b 1000000 lanes ~285 us main in {...};wireSize` (70 whole-column decodes in 8 s, all in `wireSize`, none in `rowCount`). `bangs` puts the cost on `-8!`: `@calls[8, wireSize]: 76`, `@total_us[8, wireSize]: 158742` (about 2.1 ms per call to build bytes that `count` throws away).
+The contrast is `rowCount:{count x}`, which runs on the same column in the same tick and never appears in `decodes`. A `-22!` contrast was dropped on purpose: CUSTOMER.md lists `-22!` as `count -8!x` (not implemented as a size-only door), even though on this binary it returns the same 5000014.

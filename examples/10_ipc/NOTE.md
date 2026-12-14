@@ -1,0 +1,3 @@
+Shows `ipc` on a publisher pushing to a slow TCP subscriber (both ends `L_UDS=0 L_RING=0 L_NT=0`; otherwise a same-host link rides the shared-memory ring and no socket bytes show).
+The story line is `tx 47641 KB ... calls 62  tx full 31 ... EOF 0 errors 0`, totalling `@bytes[4, tx]: 96521942`, `@calls[4, tx]: 122`, `@eagain[4, tx]: 61`. Half of all sends found the socket buffer full, while the link stayed healthy (no EOF, no errors). pub.log shows about 70 MB queued in `.z.W`.
+The first attempt flushed with `neg[h][]` after every tick (blocking write, `tx full 0`). It was replaced by plain async sends and a 64 MB queue cap so the backpressure shows.

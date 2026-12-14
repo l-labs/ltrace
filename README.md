@@ -197,6 +197,10 @@ run on a test server, and how to read each line. Every tool has a captured run. 
 printed; `...` marks lines left out, and `PID` in a command stands for the L process ID where the
 capture hid it.
 
+Ten whole cases, each a problem found from start to finish, are in
+[`examples/`](examples/README.md): the workload, the exact commands, the raw output of every recipe
+run, and a note on the line that gives the answer away.
+
 Read every recipe this way:
 
 - **PID and seconds.** Leave the PID out when one L runs; leave the seconds out and Ctrl-C stops.

@@ -1,0 +1,25 @@
+### $ sudo ./ltrace 872628 faults 10
+ltrace: faults on L 872628 for 10s; Ctrl-C stops and prints
+Attached 5 probes
+00:21:49  faults 4120/s  major 0/s
+
+== Major faults (each also in the graph), by thread and innermost q frames
+
+== folded faults total 38900: page faults (1 in 100 sampled, x100), by thread, q frames
+18700 main{sum get x}{.Q.gc[];tot::scanPrice p}
+20200 pool(worker)
+== end
+
+### $ sudo ./ltrace 885986 faults 10
+ltrace: faults on L 885986 for 10s; Ctrl-C stops and prints
+Attached 5 probes
+00:24:30  faults 1820/s  major 7/s
+
+== Major faults (each also in the graph), by thread and innermost q frames
+@major[main, {sum get x}, {.Q.gc[];dropCache[];tot::scanPrice p}, ]: 10
+@major[pool, (worker), , ]: 60
+
+== folded faults total 16700: page faults (1 in 100 sampled, x100), by thread, q frames
+3800 main{sum get x}{.Q.gc[];dropCache[];tot::scanPrice p}
+12900 pool(worker)
+== end

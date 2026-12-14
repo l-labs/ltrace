@@ -1,0 +1,3 @@
+Shows `faults` (+ svg/fold) in two runs. work.q: re-mapping an 80 MB splayed column every 300 ms gives `faults 4120/s  major 0/s` while the file sits in the page cache. 18,700 (sampled x100) are on main in `{sum get x}` and 20,200 on pool workers. These are minor faults, so a high fault rate alone does not mean a disk problem.
+cold.q drops the file from the page cache (`dd iflag=nocache`) before each 1 s scan. The rate becomes `faults 1820/s  major 7/s`, and the major table names them: `@major[main, {sum get x}, ...]: 10`, `@major[pool, (worker)]: 60`.
+Fault-around maps several pages per fault, so the counts are far below 80 MB / 4 KB.

@@ -1,0 +1,8 @@
+main;(top level) 1
+main;{rpt::riskReport[]};{sum bookRisk each 1+til 40};k){x'y};{x*meanMove px};{avg log 1+x} 668
+main;{rpt::riskReport[]};{sum bookRisk each 1+til 40};k){x'y};{x*meanMove px};{avg log 1+x};asm_sysvec_apic_timer_interrupt;sysvec_apic_timer_interrupt;irqentry_exit;irqentry_exit_to_user_mode 2
+main;{rpt::riskReport[]};{sum bookRisk each 1+til 40};k){x'y};{x*meanMove px};{avg log 1+x};entry_SYSCALL_64_after_hwframe;do_syscall_64;x64_sys_call;__x64_sys_futex;do_futex;futex_wake;wake_up_q;try_to_wake_up;_raw_spin_unlock_irqrestore 2
+pool;(worker) 2005
+pool;(worker);asm_sysvec_apic_timer_interrupt;sysvec_apic_timer_interrupt;irq_exit_rcu;__irq_exit_rcu;handle_softirqs 2
+pool;(worker);asm_sysvec_apic_timer_interrupt;sysvec_apic_timer_interrupt;irqentry_exit;irqentry_exit_to_user_mode 2
+pool;(worker);entry_SYSCALL_64_after_hwframe;do_syscall_64;x64_sys_call;__do_sys_sched_yield;do_sched_yield;schedule;__schedule 2

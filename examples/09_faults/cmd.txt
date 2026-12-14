@@ -1,0 +1,12 @@
+# Linux host (Zen 5, 16 cores; everything pinned to cpus 0-7). Work dir 09_faults
+export PATH=/path/to/bpftrace-v0.27.1:$PATH   # ltrace needs bpftrace v0.27.1 (sudo ./ltrace setup installs it)
+
+(cd 09_faults; ulimit -v 4000000; exec taskset -c 0-7 l work.q -p 8309 -s 8 > work.log 2>&1 < /dev/null) &   # pid 872628
+(cd 09_faults; ulimit -v 4000000; exec taskset -c 0-7 l cold.q -p 8329 -s 8 > cold.log 2>&1 < /dev/null) &   # pid 885986
+
+sudo env PATH=$PATH taskset -c 0-7 ./ltrace 872628 faults 10 > faults.raw 2> faults.raw.err
+./ltrace svg faults.raw > faults.svg; ./ltrace fold faults.raw > faults.folded
+sudo env PATH=$PATH taskset -c 0-7 ./ltrace 885986 faults 10 > faults_cold.raw 2> faults_cold.raw.err
+./ltrace svg faults_cold.raw > faults_cold.svg; ./ltrace fold faults_cold.raw > faults_cold.folded
+
+# then: kill <pid> for each server above (cmdline checked first); no listener left on 8300-8399

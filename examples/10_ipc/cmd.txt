@@ -1,0 +1,9 @@
+# Linux host (Zen 5, 16 cores; everything pinned to cpus 0-7). Work dir 10_ipc
+export PATH=/path/to/bpftrace-v0.27.1:$PATH   # ltrace needs bpftrace v0.27.1 (sudo ./ltrace setup installs it)
+
+(cd 10_ipc; ulimit -v 4000000; exec env L_UDS=0 L_RING=0 L_NT=0 taskset -c 0-7 l cons.q -p 8310 -s 8 > cons.log 2>&1 < /dev/null) &   # pid 886665
+(cd 10_ipc; ulimit -v 4000000; exec env L_UDS=0 L_RING=0 L_NT=0 taskset -c 0-7 l pub.q -p 8360 -s 8 > pub.log 2>&1 < /dev/null) &   # pid 886690
+
+sudo env PATH=$PATH taskset -c 0-7 ./ltrace 886690 ipc 10 > ipc.txt 2>&1
+
+# then: kill <pid> for each server above (cmdline checked first); no listener left on 8300-8399

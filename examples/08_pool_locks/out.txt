@@ -1,0 +1,87 @@
+### $ sudo ./ltrace 885177 pool 8
+ltrace: pool on L 885177 for 8s; Ctrl-C stops and prints
+Attached 4 probes
+00:24:18  pool  7 slots  1252 tasks (250/s)  busy 18.5%  task max 35252 us  skew 5.3x
+
+span 7649253 us (first task start to last task done)  pool busy 18.7% of 7 slots
+chunks of slots 1+ run by main: 178
+
+== Per slot: tasks, busy us, lanes
+@tasks[4]: 275
+@tasks[5]: 276
+@tasks[3]: 276
+@tasks[2]: 276
+@tasks[6]: 276
+@tasks[0]: 276
+@tasks[1]: 276
+@busy_us[1]: 42904
+@busy_us[3]: 220605
+@busy_us[5]: 297014
+@busy_us[6]: 479651
+@busy_us[2]: 608291
+@busy_us[0]: 739740
+@busy_us[4]: 7642189
+@lanes[5]: 0
+@lanes[3]: 0
+@lanes[2]: 0
+@lanes[0]: 0
+@lanes[4]: 0
+@lanes[1]: 0
+@lanes[6]: 1932
+
+== Task time (us)
+@task_us:
+[0]                  536 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@   |
+[1]                    1 |                                                    |
+[2, 4)                 0 |                                                    |
+[4, 8)                 0 |                                                    |
+[8, 16)                0 |                                                    |
+[16, 32)               0 |                                                    |
+[32, 64)               1 |                                                    |
+[64, 128)              0 |                                                    |
+[128, 256)             0 |                                                    |
+[256, 512)             0 |                                                    |
+[512, 1K)              0 |                                                    |
+[1K, 2K)             563 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[2K, 4K)             553 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@ |
+[4K, 8K)               2 |                                                    |
+[8K, 16K)              0 |                                                    |
+[16K, 32K)           274 |@@@@@@@@@@@@@@@@@@@@@@@@@                           |
+[32K, 64K)             1 |                                                    |
+
+### $ sudo ./ltrace 871952 locks 8
+ltrace: locks on L 871952 for 8s; Ctrl-C stops and prints
+Attached 5 probes
+00:21:35  lock waits 33173 (6634/s)  1797355 us waited
+
+== Wait (us), by lock
+@wait_us[sym]:
+[0]                28963 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[1]                  350 |                                                    |
+[2, 4)                41 |                                                    |
+[4, 8)                21 |                                                    |
+[8, 16)                7 |                                                    |
+[16, 32)              34 |                                                    |
+[32, 64)            4194 |@@@@@@@                                             |
+[64, 128)           3759 |@@@@@@                                              |
+[128, 256)          3193 |@@@@@                                               |
+[256, 512)          1153 |@@                                                  |
+[512, 1K)            401 |                                                    |
+[1K, 2K)             198 |                                                    |
+[2K, 4K)             203 |                                                    |
+[4K, 8K)              20 |                                                    |
+[8K, 16K)              1 |                                                    |
+
+
+== Waits and total us, by lock and q stack
+@waits[sym, {if[gen<120 r::addAccounts gen*80000 gen+:1]};{sum internTags peach x+10000*til 8};{count `$"ord_",/:string x+til 10000}]: 6807
+@waits[sym, {count `$"ord_",/:string x+til 10000}]: 35731
+@wait_total_us[sym, {if[gen<120 r::addAccounts gen*80000 gen+:1]};{sum internTags peach x+10000*til 8};{count `$"ord_",/:string x+til 10000}]: 426264
+@wait_total_us[sym, {count `$"ord_",/:string x+til 10000}]: 2357046
+
+== Still waiting at stop (thread id, lock)
+
+== folded ns total 2783310882: lock wait ns, by lock and q stack
+426264658 sym;{if[gen<120 r::addAccounts gen*80000 gen+:1]};{sum internTags peach x+10000*til 8};{count `$"ord_",/:string x+til 10000}
+2357046224 sym;{count `$"ord_",/:string x+til 10000}
+== end
