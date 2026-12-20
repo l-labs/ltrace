@@ -1,0 +1,556 @@
+### $ sudo ./ltrace 1204864 conns 13      # host 1, the server, port 8330
+ltrace: conns on L 1204864 for 13s; Ctrl-C stops and prints
+Attached 5 probes
+07:02:48  OPEN   127.0.0.1:58816        tcp  in  ubuntu   h6
+07:02:48  OPEN   unix:1205403           shm  in  ubuntu   h7
+07:02:48  CLOSE  unix:1205403           shm  in  hclose   h7     lived 184 us
+07:02:50  CLOSE  127.0.0.1:58816        tcp  in  died     h6     lived 2495710 us
+07:02:50  CLOSE  unix:1205007           uds  ?   died     h5     (opened before attach)
+07:02:50  OPEN   127.0.0.1:58824        tcp  in  ubuntu   h5
+07:02:50  OPEN   unix:1205299           uds  in  ubuntu   h6
+07:02:50  OPEN   unix:1205299           shm  in  ubuntu   h7
+07:02:50  OPEN   127.0.0.1:58838        tcp  in  ubuntu   h8
+07:02:50  CLOSE  127.0.0.1:58838        tcp  in  died     h8     lived 116 us
+07:02:50  OPEN   127.0.0.1:58840        tcp  in  ubuntu   h8
+07:02:50  CLOSE  127.0.0.1:58840        tcp  in  died     h8     lived 86 us
+07:02:50  OPEN   127.0.0.1:58854        tcp  in  ubuntu   h8
+07:02:50  CLOSE  127.0.0.1:58854        tcp  in  died     h8     lived 85 us
+07:02:50  OPEN   127.0.0.1:58868        tcp  in  ubuntu   h8
+07:02:50  CLOSE  127.0.0.1:58868        tcp  in  died     h8     lived 83 us
+07:02:50  OPEN   127.0.0.1:58880        tcp  in  ubuntu   h8
+07:02:50  CLOSE  127.0.0.1:58880        tcp  in  died     h8     lived 83 us
+07:02:50  OPEN   unix:1205299           uds  in  ubuntu   h8
+07:02:50  CLOSE  unix:1205299           uds  in  died     h8     lived 76 us
+07:02:52  opens 13  closes 14  live 0  churn 5/s
+  (+7 more OPEN/CLOSE)
+
+== Links, by peer, transport and side (in accepted, out dialled, ? opened before attach)
+  PEER                   TR   SIDE  OPENS CLOSES   OPEN  HCLOSE ONE-SHOT   DIED  SHORTEST US
+  unix:1205007           uds  ?         0      1      0       0        0      1            -
+  127.0.0.1              tcp  in        7      7      0       0        0      7           83
+  unix:1205299           uds  in        4      4      0       0        0      4           44
+  unix:1205403           shm  in        1      1      0       1        0      0          184
+  unix:1205299           shm  in        1      1      0       0        0      1         1868
+
+== Link lifetimes (us), by transport (links opened since attach)
+@lifetime_us[shm]:
+[128, 256)             1 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[256, 512)             0 |                                                    |
+[512, 1K)              0 |                                                    |
+[1K, 2K)               1 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+
+@lifetime_us[uds]:
+[32, 64)               2 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[64, 128)              1 |@@@@@@@@@@@@@@@@@@@@@@@@@@                          |
+[128, 256)             0 |                                                    |
+[256, 512)             0 |                                                    |
+[512, 1K)              0 |                                                    |
+[1K, 2K)               1 |@@@@@@@@@@@@@@@@@@@@@@@@@@                          |
+
+@lifetime_us[tcp]:
+[64, 128)              5 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[128, 256)             0 |                                                    |
+[256, 512)             0 |                                                    |
+[512, 1K)              0 |                                                    |
+[1K, 2K)               0 |                                                    |
+[2K, 4K)               0 |                                                    |
+[4K, 8K)               0 |                                                    |
+[8K, 16K)              0 |                                                    |
+[16K, 32K)             0 |                                                    |
+[32K, 64K)             0 |                                                    |
+[64K, 128K)            0 |                                                    |
+[128K, 256K)           0 |                                                    |
+[256K, 512K)           1 |@@@@@@@@@@                                          |
+[512K, 1M)             0 |                                                    |
+[1M, 2M)               0 |                                                    |
+[2M, 4M)               1 |@@@@@@@@@@                                          |
+
+
+== Peers with the most links under 10 ms
+@under_10ms[unix:1205403, shm]: 1
+@under_10ms[unix:1205299, shm]: 1
+@under_10ms[unix:1205299, uds]: 4
+@under_10ms[127.0.0.1, tcp]: 5
+
+
+
+### $ sudo ./ltrace 1205299 conns 10      # host 1, the dialler, d.q
+ltrace: conns on L 1205299 for 10s; Ctrl-C stops and prints
+Attached 5 probes
+07:02:50  OPEN   127.0.0.1:8330         tcp  out          h3
+07:02:50  OPEN   unix:1204864           uds  out          h4
+07:02:50  OPEN   unix:1204864           shm  out          h5
+07:02:50  OPEN   127.0.0.1:8330         tcp  out one-shot h6
+07:02:50  CLOSE  127.0.0.1:8330         tcp  out one-shot h6     lived 61 us
+07:02:50  OPEN   127.0.0.1:8330         tcp  out one-shot h6
+07:02:50  CLOSE  127.0.0.1:8330         tcp  out one-shot h6     lived 55 us
+07:02:50  OPEN   127.0.0.1:8330         tcp  out one-shot h6
+07:02:50  CLOSE  127.0.0.1:8330         tcp  out one-shot h6     lived 53 us
+07:02:50  OPEN   127.0.0.1:8330         tcp  out one-shot h6
+07:02:50  CLOSE  127.0.0.1:8330         tcp  out one-shot h6     lived 52 us
+07:02:50  OPEN   127.0.0.1:8330         tcp  out one-shot h6
+07:02:50  CLOSE  127.0.0.1:8330         tcp  out one-shot h6     lived 52 us
+07:02:50  OPEN   unix:1204864           uds  out one-shot h6
+07:02:50  CLOSE  unix:1204864           uds  out one-shot h6     lived 38 us
+07:02:50  OPEN   unix:1204864           uds  out one-shot h6
+07:02:50  CLOSE  unix:1204864           uds  out one-shot h6     lived 26 us
+07:02:50  OPEN   unix:1204864           uds  out one-shot h6
+07:02:50  CLOSE  unix:1204864           uds  out one-shot h6     lived 25 us
+07:02:50  CLOSE  unix:1204864           uds  out hclose   h4     lived 1998 us
+07:02:55  opens 11  closes 11  live 0  churn 4/s
+  (+2 more OPEN/CLOSE)
+
+== Links, by peer, transport and side (in accepted, out dialled, ? opened before attach)
+  PEER                   TR   SIDE  OPENS CLOSES   OPEN  HCLOSE ONE-SHOT   DIED  SHORTEST US
+  unix:1204864           uds  out       4      4      0       1        3      0           25
+  unix:1204864           shm  out       1      1      0       1        0      0         1880
+  127.0.0.1:8330         tcp  out       6      6      0       1        5      0           52
+
+== Link lifetimes (us), by transport (links opened since attach)
+@lifetime_us[shm]:
+[1K, 2K)               1 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+
+@lifetime_us[uds]:
+[16, 32)               2 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[32, 64)               1 |@@@@@@@@@@@@@@@@@@@@@@@@@@                          |
+[64, 128)              0 |                                                    |
+[128, 256)             0 |                                                    |
+[256, 512)             0 |                                                    |
+[512, 1K)              0 |                                                    |
+[1K, 2K)               1 |@@@@@@@@@@@@@@@@@@@@@@@@@@                          |
+
+@lifetime_us[tcp]:
+[32, 64)               5 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[64, 128)              0 |                                                    |
+[128, 256)             0 |                                                    |
+[256, 512)             0 |                                                    |
+[512, 1K)              0 |                                                    |
+[1K, 2K)               0 |                                                    |
+[2K, 4K)               0 |                                                    |
+[4K, 8K)               0 |                                                    |
+[8K, 16K)              0 |                                                    |
+[16K, 32K)             0 |                                                    |
+[32K, 64K)             0 |                                                    |
+[64K, 128K)            0 |                                                    |
+[128K, 256K)           0 |                                                    |
+[256K, 512K)           1 |@@@@@@@@@@                                          |
+
+
+== Peers with the most links under 10 ms
+@under_10ms[unix:1204864, shm]: 1
+@under_10ms[unix:1204864, uds]: 4
+@under_10ms[127.0.0.1:8330, tcp]: 5
+
+
+
+### $ sudo ./ltrace 2823413 clients 11    # host 2, a server, port 8341
+ltrace: clients on L 2823413 for 11s; Ctrl-C stops and prints
+Attached 8 probes
+07:47:17  SOURCE          PEER                   TR   EVALS     /S  BUSY MS  SHARE   MAX MS  SLOWEST
+  sync     h9     unix:2823639           shm        3      0        0     0%        0  1+1
+  sync     h10    unix:2823639           uds        1      0        0     0%        0  1+1
+  sync     h7     unix:2823638           shm     9269   1853       12     5%        0  sum til 100000
+  sync     h10    127.0.0.1:41262        tcp        1      0        0     0%        0  1+1
+  sync     h10    unix:2823639           uds        1      0        0     0%        0  1+1
+  sync     h10    127.0.0.1:41272        tcp        1      0        0     0%        0  1+1
+  sync     h11    127.0.0.1:41298        tcp        1      0        0     0%        0  1+1
+  sync     h11    unix:2823639           uds        1      0        0     0%        0  1+1
+  sync     h5     unix:2823423           uds       20      4        0     0%        0  sum til 1000
+  sync     h8     unix:2823639           uds        3      0        0     0%        0  1+1
+  sync     h10    127.0.0.1:41284        tcp        1      0        0     0%        0  1+1
+  sync     h5     127.0.0.1:41240        tcp        3      0        0     0%        0  1+1
+  sync     h6     127.0.0.1:41226        tcp    18539   3707      222    94%        0  count string til 1000
+  sync     h10    127.0.0.1:41254        tcp        1      0        0     0%        0  1+1
+07:47:22  SOURCE          PEER                   TR   EVALS     /S  BUSY MS  SHARE   MAX MS  SLOWEST
+  sync     h7     unix:2823638           shm    12444   2488       13     4%        0  sum til 100000
+  sync     h6     127.0.0.1:41226        tcp    24889   4977      282    95%        1  count string til 1000
+
+== Session, by source
+  SOURCE          PEER                   TR   EVALS  BUSY MS  SHARE   MAX MS  SLOWEST
+  sync     h11    127.0.0.1:41298        tcp        1        0     0%        0  1+1
+  sync     h11    unix:2823639           uds        1        0     0%        0  1+1
+  sync     h8     unix:2823639           uds        3        0     0%        0  1+1
+  sync     h10    127.0.0.1:41284        tcp        1        0     0%        0  1+1
+  sync     h10    127.0.0.1:41262        tcp        1        0     0%        0  1+1
+  sync     h7     unix:2823638           shm    21715       26     4%        0  sum til 100000
+  sync     h5     unix:2823423           uds       20        0     0%        0  sum til 1000
+  sync     h10    127.0.0.1:41272        tcp        1        0     0%        0  1+1
+  sync     h10    127.0.0.1:41254        tcp        1        0     0%        0  1+1
+  sync     h10    unix:2823639           uds        1        0     0%        0  1+1
+  sync     h9     unix:2823639           shm        3        0     0%        0  1+1
+  sync     h6     127.0.0.1:41226        tcp    43430      504    95%        1  count string til 1000
+  sync     h5     127.0.0.1:41240        tcp        3        0     0%        0  1+1
+  sync     h10    unix:2823639           uds        1        0     0%        0  1+1
+
+
+
+### $ sudo ./ltrace 2811789 ipc 11        # host 2, a server, port 8342
+ltrace: ipc on L 2811789 for 11s; Ctrl-C stops and prints
+Attached 18 probes
+07:45:32  tx 272 KB  rx 1657 KB  calls 50664  tx full 0 (rx empty 4)  EOF 11  errors 0
+07:45:37  tx 262 KB  rx 1597 KB  calls 48797  tx full 0 (rx empty 4)  EOF 3  errors 0
+
+== Bytes and calls, by handle (fd) and direction
+@bytes[11, tx]: 28
+@bytes[11, rx]: 36
+@bytes[10, tx]: 73
+@bytes[13, tx]: 82
+@bytes[9, tx]: 99
+@bytes[13, rx]: 240
+@bytes[12, tx]: 246
+@bytes[10, rx]: 296
+@bytes[6, tx]: 320
+@bytes[9, rx]: 330
+@bytes[12, rx]: 720
+@bytes[5, tx]: 800
+@bytes[6, rx]: 1920
+@bytes[5, rx]: 4400
+@bytes[8, tx]: 16504
+@bytes[8, rx]: 16578
+@bytes[7, tx]: 529465
+@bytes[7, rx]: 3309032
+@calls[11, tx]: 5
+@calls[10, tx]: 5
+@calls[13, tx]: 6
+@calls[10, rx]: 7
+@calls[11, rx]: 8
+@calls[9, tx]: 8
+@calls[13, rx]: 10
+@calls[9, rx]: 13
+@calls[12, tx]: 18
+@calls[6, tx]: 20
+@calls[6, rx]: 21
+@calls[12, rx]: 30
+@calls[5, rx]: 50
+@calls[5, tx]: 50
+@calls[8, tx]: 16481
+@calls[8, rx]: 16557
+@calls[7, tx]: 33092
+@calls[7, rx]: 33094
+
+== Message bytes, by direction
+@msg_bytes[tx]:
+[1]                16497 |@@@@@@@@@@@@@@@@@@@@@@@@@                           |
+[2, 4)                 0 |                                                    |
+[4, 8)                 0 |                                                    |
+[8, 16)                0 |                                                    |
+[16, 32)           33188 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+
+@msg_bytes[rx]:
+[1]                16552 |@@@@@@@@@@@@@@@@@@@@@@@@@                           |
+[2, 4)                 0 |                                                    |
+[4, 8)                 0 |                                                    |
+[8, 16)               28 |                                                    |
+[16, 32)              14 |                                                    |
+[32, 64)               0 |                                                    |
+[64, 128)          33174 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+
+
+== EAGAIN (tx: buffer full; rx: nothing yet), EOFs and errors (by errno), by handle
+@eagain[9, rx]: 1
+@eagain[8, rx]: 7
+@eofs[7]: 1
+@eofs[8]: 1
+@eofs[10]: 1
+@eofs[6]: 1
+@eofs[11]: 1
+@eofs[9]: 1
+@eofs[13]: 2
+@eofs[12]: 6
+
+== Failed descriptor calls, by call and errno
+
+== Links, by handle (fd): peer, transport, state, socket bytes seen
+  h7     127.0.0.1:47516        tcp  closed  tx 529440 B  rx 3309000 B
+  h9     127.0.0.1:47524        tcp  closed  tx 48 B  rx 264 B
+  h13    127.0.0.1:47536        tcp  closed  tx 16 B  rx 88 B
+  h8     unix:2812030           shm  closed  tx 16479 B  rx 16545 B  (wakeups: frames pass a shared memory ring, payload not seen)
+  h12    unix:2812031           uds  closed  tx 16 B  rx 88 B
+  h13    unix:2812031           uds  closed  tx 16 B  rx 88 B
+  h12    127.0.0.1:47530        tcp  closed  tx 16 B  rx 88 B
+  h9     unix:2812032           shm  closed  tx 1 B  rx 1 B  (wakeups: frames pass a shared memory ring, payload not seen)
+  h12    127.0.0.1:47556        tcp  closed  tx 16 B  rx 88 B
+  h12    127.0.0.1:47566        tcp  closed  tx 16 B  rx 88 B
+  h10    unix:2812031           uds  closed  tx 48 B  rx 264 B
+  h12    127.0.0.1:47550        tcp  closed  tx 16 B  rx 88 B
+  h6     unix:2811907           uds  closed  tx 320 B  rx 1920 B
+  h12    unix:2812031           uds  closed  tx 16 B  rx 88 B
+  h11    unix:2812031           shm  closed  tx 3 B  rx 3 B  (wakeups: frames pass a shared memory ring, payload not seen)
+  h12    ?                      ?    ?       tx 25 B  rx 32 B
+  h10    ?                      ?    ?       tx 25 B  rx 32 B
+  h5     ?                      ?    ?       tx 800 B  rx 4400 B
+  h12    ?                      ?    ?       tx 25 B  rx 32 B
+  h12    ?                      ?    ?       tx 25 B  rx 32 B
+  h9     ?                      ?    ?       tx 25 B  rx 33 B
+  h12    ?                      ?    ?       tx 25 B  rx 32 B
+  h11    ?                      ?    ?       tx 25 B  rx 33 B
+  h9     ?                      ?    ?       tx 25 B  rx 32 B
+  h12    ?                      ?    ?       tx 25 B  rx 32 B
+  h12    ?                      ?    ?       tx 25 B  rx 32 B
+  h13    ?                      ?    ?       tx 25 B  rx 32 B
+  h7     ?                      ?    ?       tx 25 B  rx 32 B
+  h13    ?                      ?    ?       tx 25 B  rx 32 B
+  h8     ?                      ?    ?       tx 25 B  rx 33 B
+
+
+
+### $ sudo ./ltrace 2824647 ipc 13        # host 2, handle reuse, port 8346: A then B on h5 (run beside the next)
+ltrace: ipc on L 2824647 for 13s; Ctrl-C stops and prints
+Attached 18 probes
+07:47:30  tx 0 KB  rx 976 KB  calls 25  tx full 0 (rx empty 3)  EOF 1  errors 0
+07:47:35  tx 0 KB  rx 0 KB  calls 1  tx full 0 (rx empty 0)  EOF 1  errors 0
+
+== Bytes and calls, by handle (fd) and direction
+@bytes[5, tx]: 108
+@bytes[5, rx]: 1000376
+@calls[5, tx]: 7
+@calls[5, rx]: 19
+
+== Message bytes, by direction
+@msg_bytes[tx]:
+[1]                    2 |@@@@@@@@@@@@@@@@@@@@                                |
+[2, 4)                 0 |                                                    |
+[4, 8)                 0 |                                                    |
+[8, 16)                0 |                                                    |
+[16, 32)               5 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+
+@msg_bytes[rx]:
+[8, 16)                4 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[16, 32)               3 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@             |
+[32, 64)               0 |                                                    |
+[64, 128)              1 |@@@@@@@@@@@@@                                       |
+[128, 256)             0 |                                                    |
+[256, 512)             0 |                                                    |
+[512, 1K)              0 |                                                    |
+[1K, 2K)               0 |                                                    |
+[2K, 4K)               0 |                                                    |
+[4K, 8K)               0 |                                                    |
+[8K, 16K)              0 |                                                    |
+[16K, 32K)             2 |@@@@@@@@@@@@@@@@@@@@@@@@@@                          |
+[32K, 64K)             1 |@@@@@@@@@@@@@                                       |
+[64K, 128K)            2 |@@@@@@@@@@@@@@@@@@@@@@@@@@                          |
+[128K, 256K)           0 |                                                    |
+[256K, 512K)           0 |                                                    |
+[512K, 1M)             1 |@@@@@@@@@@@@@                                       |
+
+
+== EAGAIN (tx: buffer full; rx: nothing yet), EOFs and errors (by errno), by handle
+@eagain[5, rx]: 3
+@eofs[5]: 2
+
+== Failed descriptor calls, by call and errno
+
+== Links, by handle (fd): peer, transport, state, socket bytes seen
+  h5     127.0.0.1:59574        tcp  closed  tx 42 B  rx 1000296 B
+  h5     127.0.0.1:59582        tcp  closed  tx 16 B  rx 16 B
+  h5     ?                      ?    ?       tx 25 B  rx 32 B
+  h5     ?                      ?    ?       tx 25 B  rx 32 B
+
+
+
+### $ sudo ./ltrace 2824647 clients 13    # the same server and run
+ltrace: clients on L 2824647 for 13s; Ctrl-C stops and prints
+Attached 8 probes
+07:47:30  SOURCE          PEER                   TR   EVALS     /S  BUSY MS  SHARE   MAX MS  SLOWEST
+  sync     h5     127.0.0.1:59574        tcp        2      0        0    87%        0  do[300;sum til 100000]
+  sync     h5     127.0.0.1:59582        tcp        1      0        0    12%        0  1
+
+== Session, by source
+  SOURCE          PEER                   TR   EVALS  BUSY MS  SHARE   MAX MS  SLOWEST
+  sync     h5     127.0.0.1:59582        tcp        1        0    12%        0  1
+  sync     h5     127.0.0.1:59574        tcp        2        0    87%        0  do[300;sum til 100000]
+
+
+
+### $ sudo ./ltrace 2734623 clients 11    # host 2, port 8347: v.q makes the server hclose its own link, then B reuses h5
+ltrace: clients on L 2734623 for 11s; Ctrl-C stops and prints
+Attached 8 probes
+07:30:42  SOURCE          PEER                   TR   EVALS     /S  BUSY MS  SHARE   MAX MS  SLOWEST
+  sync     h5     127.0.0.1:50964        tcp        1      0        0    13%        0  1
+  async    h5     127.0.0.1:50952        tcp        1      0        0    73%        0  hclose .z.w
+  sync     h5     127.0.0.1:50952        tcp        1      0        0    13%        0  1+1
+
+== Session, by source
+  SOURCE          PEER                   TR   EVALS  BUSY MS  SHARE   MAX MS  SLOWEST
+  sync     h5     127.0.0.1:50964        tcp        1        0    13%        0  1
+  async    h5     127.0.0.1:50952        tcp        1        0    73%        0  hclose .z.w
+  sync     h5     127.0.0.1:50952        tcp        1        0    13%        0  1+1
+
+
+
+### $ sudo ./ltrace 2826541 ipc 11        # host 2, port 8348: an HTTP GET on h5, then an IPC client on h5
+ltrace: ipc on L 2826541 for 11s; Ctrl-C stops and prints
+Attached 18 probes
+07:47:46  tx 1 KB  rx 0 KB  calls 9  tx full 0 (rx empty 0)  EOF 0  errors 0
+07:47:51  tx 0 KB  rx 0 KB  calls 1  tx full 0 (rx empty 0)  EOF 1  errors 0
+
+== Bytes and calls, by handle (fd) and direction
+@bytes[5, rx]: 134
+@bytes[5, tx]: 1312
+@calls[5, tx]: 4
+@calls[5, rx]: 6
+
+== Message bytes, by direction
+@msg_bytes[tx]:
+[1]                    1 |@@@@@@@@@@@@@@@@@@@@@@@@@@                          |
+[2, 4)                 0 |                                                    |
+[4, 8)                 0 |                                                    |
+[8, 16)                0 |                                                    |
+[16, 32)               2 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[32, 64)               0 |                                                    |
+[64, 128)              0 |                                                    |
+[128, 256)             0 |                                                    |
+[256, 512)             0 |                                                    |
+[512, 1K)              0 |                                                    |
+[1K, 2K)               1 |@@@@@@@@@@@@@@@@@@@@@@@@@@                          |
+
+@msg_bytes[rx]:
+[8, 16)                2 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[16, 32)               2 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[32, 64)               0 |                                                    |
+[64, 128)              1 |@@@@@@@@@@@@@@@@@@@@@@@@@@                          |
+
+
+== EAGAIN (tx: buffer full; rx: nothing yet), EOFs and errors (by errno), by handle
+@eofs[5]: 1
+
+== Failed descriptor calls, by call and errno
+
+== Links, by handle (fd): peer, transport, state, socket bytes seen
+  h5     127.0.0.1:43846        tcp  closed  tx 16 B  rx 16 B
+  h5     ?                      ?    ?       tx 1296 B  rx 118 B
+
+
+
+### $ sudo ./ltrace 2822161 ipc 13        # host 2, port 8349: A (opened before attach) closes, an HTTP GET, then B, all on h5
+ltrace: ipc on L 2822161 for 13s; Ctrl-C stops and prints
+Attached 18 probes
+07:47:01  tx 1 KB  rx 2 KB  calls 50  tx full 0 (rx empty 0)  EOF 1  errors 0
+07:47:06  tx 0 KB  rx 0 KB  calls 1  tx full 0 (rx empty 0)  EOF 1  errors 0
+
+== Bytes and calls, by handle (fd) and direction
+@bytes[5, tx]: 1632
+@bytes[5, rx]: 2054
+@calls[5, tx]: 24
+@calls[5, rx]: 27
+
+== Message bytes, by direction
+@msg_bytes[tx]:
+[1]                    1 |@@                                                  |
+[2, 4)                 0 |                                                    |
+[4, 8)                 0 |                                                    |
+[8, 16)                0 |                                                    |
+[16, 32)              22 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[32, 64)               0 |                                                    |
+[64, 128)              0 |                                                    |
+[128, 256)             0 |                                                    |
+[256, 512)             0 |                                                    |
+[512, 1K)              0 |                                                    |
+[1K, 2K)               1 |@@                                                  |
+
+@msg_bytes[rx]:
+[8, 16)                2 |@@@@                                                |
+[16, 32)               2 |@@@@                                                |
+[32, 64)               0 |                                                    |
+[64, 128)             21 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+
+
+== EAGAIN (tx: buffer full; rx: nothing yet), EOFs and errors (by errno), by handle
+@eofs[5]: 2
+
+== Failed descriptor calls, by call and errno
+
+== Links, by handle (fd): peer, transport, state, socket bytes seen
+  h5     127.0.0.1:53196        tcp  closed  tx 320 B  rx 1920 B
+  h5     127.0.0.1:45628        tcp  closed  tx 16 B  rx 16 B
+  h5     ?                      ?    ?       tx 1296 B  rx 118 B
+
+
+
+### $ sudo ./ltrace 2822161 clients 13    # the same server and run
+ltrace: clients on L 2822161 for 13s; Ctrl-C stops and prints
+Attached 8 probes
+07:47:01  SOURCE          PEER                   TR   EVALS     /S  BUSY MS  SHARE   MAX MS  SLOWEST
+  http     h5                                       1      0        0    76%        0  (binary)
+  sync     h5     127.0.0.1:45628        tcp        1      0        0     1%        0  1
+  sync     h5     127.0.0.1:53196        tcp       20      4        0    21%        0  sum til 1000
+
+== Session, by source
+  SOURCE          PEER                   TR   EVALS  BUSY MS  SHARE   MAX MS  SLOWEST
+  sync     h5     127.0.0.1:45628        tcp        1        0     1%        0  1
+  sync     h5     127.0.0.1:53196        tcp       20        0    21%        0  sum til 1000
+  http     h5                                       1        0    76%        0  (binary)
+
+
+
+### $ sudo ./ltrace 1222565 conns 8       # host 1, RDMA allowed, port 8336: the tcp dial is upgraded to an RDMA link
+ltrace: conns on L 1222565 for 8s; Ctrl-C stops and prints
+Attached 5 probes
+07:05:20  OPEN   127.0.0.1:54378        rdma in  ubuntu   h5
+07:05:25  opens 1  closes 0  live 1  churn 0/s
+
+== Links, by peer, transport and side (in accepted, out dialled, ? opened before attach)
+  PEER                   TR   SIDE  OPENS CLOSES   OPEN  HCLOSE ONE-SHOT   DIED  SHORTEST US
+  127.0.0.1              rdma in        1      0      1       0        0      0            -
+
+== Link lifetimes (us), by transport (links opened since attach)
+
+== Peers with the most links under 10 ms
+
+
+
+### $ sudo ./ltrace 1212693 conns 5       # host 1, an L without the conn probes, port 8333
+ltrace: conns needs an L build with the conn__open probe
+
+### $ sudo ./ltrace 1212693 clients 8     # the same L: no PEER, TR columns
+ltrace: clients on L 1212693 for 8s; Ctrl-C stops and prints
+Attached 5 probes
+07:03:34  SOURCE          EVALS     /S  BUSY MS  SHARE   MAX MS  SLOWEST
+  sync     h6       25419   5083       25     3%        0  sum til 100000
+  sync     h5       50841  10168      712    96%        0  count string til 1000
+
+== Session, by source
+  SOURCE          EVALS  BUSY MS  SHARE   MAX MS  SLOWEST
+  sync     h5       90417     1265    96%        0  count string til 1000
+  sync     h6       45209       45     3%        0  sum til 100000
+
+
+### $ sudo ./ltrace 1212693 ipc 8         # the same L: no links section
+ltrace: ipc on L 1212693 for 8s; Ctrl-C stops and prints
+Attached 15 probes
+07:03:43  tx 1072 KB  rx 6533 KB  calls 199679  tx full 0 (rx empty 2)  EOF 0  errors 0
+
+== Bytes and calls, by handle (fd) and direction
+@bytes[6, tx]: 47042
+@bytes[6, rx]: 47721
+@bytes[5, tx]: 1507049
+@bytes[5, rx]: 9537632
+@calls[6, tx]: 47019
+@calls[6, rx]: 47696
+@calls[5, tx]: 94191
+@calls[5, rx]: 95379
+
+== Message bytes, by direction
+@msg_bytes[tx]:
+[1]                47019 |@@@@@@@@@@@@@@@@@@@@@@@@@                           |
+[2, 4)                 0 |                                                    |
+[4, 8)                 0 |                                                    |
+[8, 16)                0 |                                                    |
+[16, 32)           94191 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+
+@msg_bytes[rx]:
+[1]                47689 |@@@@@@@@@@@@@@@@@@@@@@@@@@                          |
+[2, 4)                 0 |                                                    |
+[4, 8)                 0 |                                                    |
+[8, 16)                4 |                                                    |
+[16, 32)               2 |                                                    |
+[32, 64)               0 |                                                    |
+[64, 128)          95376 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+
+
+== EAGAIN (tx: buffer full; rx: nothing yet), EOFs and errors (by errno), by handle
+@eagain[6, rx]: 4
+
+== Failed descriptor calls, by call and errno
+
+

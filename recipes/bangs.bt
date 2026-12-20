@@ -7,7 +7,7 @@
 // the argument as text. Doors nest (-32! runs .Q.btoa; a door can nest in
 // itself), so start and done pair by thread and depth, never by n; dur_ns
 // needs no pairing, and an outer door's time holds the inner's. 52
-// (.dbg.probe, .z.tick, .z.tock: a pair around each mark) is left out; a script
+// (.dbg.probe, .dbg.tick, .dbg.tock: a pair around each mark) is left out; a script
 // load fires -1! once per line. bang carries no q stack: function__entry/return
 // keep each thread's innermost function of yours (L's own, flags bit 1,
 // skipped; "(top level)" or "(worker)" outside any). is_err 1: the door

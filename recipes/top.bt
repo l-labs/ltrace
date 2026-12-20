@@ -30,6 +30,7 @@ usdt:L_BIN:l:function__return
 /arg1 > 0 && !(arg3 & 2)/
 { $f = str(arg0, 64); @fn_us[$f] = sum((uint64)arg1); @s_fn_us[$f] = sum((uint64)arg1); @fc = count(); }   // ns
 usdt:L_BIN:l:heap__grow
+/arg0 > 0/   // a growth (a return carries bytes < 0)
 {
   $q = str(arg3, 256); @hkb = sum((uint64)arg0 / 1024); @hn = count(); @hmb = (uint64)arg1 / 1048576; @hq = $q;
   @s_heap_kb_by_qstack[$q] = sum((uint64)arg0 / 1024);

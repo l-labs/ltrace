@@ -1,0 +1,90 @@
+// ASKS: Who connects to L, over what, for how long, and who ends links?
+// READ: OPEN/CLOSE lines; 5s opens, closes, live, churn; Ctrl-C by peer
+// COST: Low: conn__open and conn__close, two events in a link's life.
+// conns.bt - L's links: who connects, from where, over what, how long each
+// lives and which end ends it. conn__open (peer, handle, transport, flags,
+// user) fires at each end of a link once its transport is final; conn__close
+// (peer, dur_ns, handle, transport, why) as it is torn down. transport: 0
+// tcp, 1 uds, 2 shm (a same-host ring), 3 rdma. peer: a.b.c.d:port over tcp
+// and rdma, unix:PID over uds and shm. An accepted tcp or rdma link's port
+// is the client's ephemeral one, so the tables key it by its address
+// alone: a client reconnecting in a loop is one row. why: hclose
+// (closed here), one-shot (a `:host:port "msg" call's own close), died (the
+// peer closed it, or a send or receive failed: errors names the failure).
+// Silent when idle: an OPEN or CLOSE line per link (the first 20 per 5 s,
+// then a count, also at stop), and every 5 s opens, closes, live (opened
+// since attach, still open) and churn/s, (opens + closes) / 5. At stop, by
+// peer, transport and side (in: accepted, out: dialled, ?: opened before
+// attach): opens, closes, still open, why counts and the shortest life;
+// lifetimes by transport; the peers with the most links under 10 ms. Only a
+// link whose open was seen is timed: one opened before attach is counted,
+// never timed, wherever its dur_ns comes from. Process exit closes nothing.
+// The user is the login's first 63 bytes. Each map is set to 65536 keys
+// (peers, handles open at once; bpftrace's default is 4096): above that
+// rows are lost; for more, sudo BPFTRACE_MAX_MAP_KEYS=N ./ltrace conns. The
+// 5 s counts are read, then zeroed: an event between the two is in neither
+// line (the stop tables have it).
+// Tune: interval:s:5, the 20 and the 10000 us.  Run: sudo ./ltrace [PID] conns [SEC]
+config = { print_maps_on_exit = false; max_strlen = 64; max_map_keys = 65536; }
+BEGIN { @tn[0] = "tcp"; @tn[1] = "uds"; @tn[2] = "shm"; @tn[3] = "rdma"; @sn[0] = "in"; @sn[1] = "out"; @sn[2] = "?";
+  @wn[0] = "hclose"; @wn[1] = "one-shot"; @wn[2] = "died"; @no = count(); @nc = count(); @ev = count(); @all = count();
+  @live = sum(0); zero(@no); zero(@nc); zero(@ev); zero(@all); }   // aggregations: exact under concurrent events
+usdt:L_BIN:l:conn__open
+{
+  $h = (int64)arg1; $t = (int64)arg2; $o = (int64)arg3 & 1; $j = 0; $c = 0;
+  while ($j < 32) { $b = *(uint8 *)uptr(arg0 + $j); if ($b == 0) { break; } if ($b == 58) { $c = $j; } $j++; }   // the last ':'
+  $p = ($t == 0 || $t == 3) && $o == 0 && $c > 0 ? str(arg0, $c + 1) : str(arg0, 32);   // accepted tcp/rdma: the address
+  @kp[$h] = $p; @ko[$h] = $o; @up[$h] = 1; @live = sum(1); @no = count(); @ev = count(); @all = count();
+  @k[$p, $t, $o] = 1; @opens[$p, $t, $o] = count();
+  if ((uint64)@ev <= 20) {
+    printf("%s  OPEN   %-21s  %-4s %-3s %-8s h%ld\n", strftime("%H:%M:%S", nsecs), str(arg0, 32), @tn[$t], @sn[$o],
+           (arg3 & 2) ? "one-shot" : str(arg4), $h);   // the login user, or one-shot on the dialling end
+  }
+}
+usdt:L_BIN:l:conn__close
+{
+  $h = (int64)arg2; $t = (int64)arg3; $w = (int64)arg4; $s = has_key(@up, $h);   // the observed-open predicate
+  $p = $s ? @kp[$h] : str(arg0, 32); $o = $s ? @ko[$h] : (int64)2;
+  if ($s) { $x = delete(@up, $h); $x = delete(@kp, $h); $x = delete(@ko, $h); @live = sum(-1); }   // a closed handle holds no key
+  @nc = count(); @ev = count(); @all = count(); @k[$p, $t, $o] = 1; @closes[$p, $t, $o] = count();
+  if ($w == 0) { @hclose[$p, $t, $o] = count(); } else if ($w == 1) { @oneshot[$p, $t, $o] = count(); }
+  else { @died[$p, $t, $o] = count(); }
+  $us = (uint64)arg1 / 1000;
+  if ($s && arg1 > 0) {   // timed only when its open was seen
+    @lifetime_us[@tn[$t]] = hist($us); @sh[$p, $t, $o] = min($us);
+    if ($us < 10000) { @under_10ms[$p, @tn[$t]] = count(); }
+  }
+  if ((uint64)@ev <= 20) {
+    printf("%s  CLOSE  %-21s  %-4s %-3s %-8s h%-5ld", strftime("%H:%M:%S", nsecs), str(arg0, 32), @tn[$t], @sn[$o], @wn[$w], $h);
+    if ($s && arg1 > 0) { printf(" lived %ld us\n", $us); } else { printf(" (opened before attach)\n"); }
+  }
+}
+interval:s:5
+{
+  $n = (uint64)@no; $m = (uint64)@nc; $e = (uint64)@ev;
+  if ($n + $m > 0) {
+    printf("%s  opens %ld  closes %ld  live %ld  churn %ld/s\n", strftime("%H:%M:%S", nsecs), $n, $m, (int64)@live,
+           ($n + $m) / 5);
+  }
+  if ($e > 20) { printf("  (+%ld more OPEN/CLOSE)\n", $e - 20); }
+  zero(@no); zero(@nc); zero(@ev);
+}
+END
+{
+  if ((uint64)@ev > 20) { printf("  (+%ld more OPEN/CLOSE)\n", (uint64)@ev - 20); }   // the last, partial interval
+  if ((uint64)@all == 0) { printf("\n(no link opened or closed)\n"); }
+  else {
+    printf("\n== Links, by peer, transport and side (in accepted, out dialled, ? opened before attach)\n");
+    printf("  PEER                   TR   SIDE  OPENS CLOSES   OPEN  HCLOSE ONE-SHOT   DIED  SHORTEST US\n");
+  }
+  for ($kv : @k) {
+    $p = $kv.0.0; $t = $kv.0.1; $o = $kv.0.2; $n = (int64)@opens[$p, $t, $o]; $m = (int64)@closes[$p, $t, $o];
+    printf("  %-21s  %-4s %-4s %6ld %6ld %6ld  %6ld %8ld %6ld", $p, @tn[$t], @sn[$o], $n, $m, $o == 2 ? 0 : $n - $m,
+           (int64)@hclose[$p, $t, $o], (int64)@oneshot[$p, $t, $o], (int64)@died[$p, $t, $o]);
+    if (has_key(@sh, ($p, $t, $o))) { printf("  %11ld\n", (uint64)@sh[$p, $t, $o]); } else { printf("  %11s\n", "-"); }
+  }
+  if ((uint64)@all > 0) {
+    printf("\n== Link lifetimes (us), by transport (links opened since attach)\n"); print(@lifetime_us);
+    printf("\n== Peers with the most links under 10 ms\n"); print(@under_10ms, 10);
+  }
+}

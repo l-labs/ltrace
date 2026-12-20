@@ -9,44 +9,69 @@
 // included, to its source, so shares sum to 100%. Silent when idle; every
 // 5 s of activity a table: evals, /s, busy ms, share, max ms, and the text
 // of the source's slowest eval; at stop the same for the session. A closed
-// handle number may be reused by a new client.
+// handle number may be reused by a new client. On an L with the conn
+// probes a client source is (kind, link) instead (conn.inc): a reused
+// handle number starts a new row, and PEER and TR name each row's link; an
+// eval is charged to the handle's bucket at its start (one that closes its
+// own link stays on it): the open link's, else an unnamed "?" one (a link
+// opened before attach, named at its close). Only sync and async rows take
+// a peer: an http source never shows an IPC peer. A row (handle, link,
+// kind) is one key in each session map: at max_map_keys = 65536, set here,
+// about 65000 rows; past it a row can show partial counts (more: sudo
+// BPFTRACE_MAX_MAP_KEYS=N ./ltrace). Without the conn probes the tables
+// are 0.3.1's.
 // Tune: interval:s:5 and the 5 below.  Run: sudo ./ltrace [PID] clients [SEC]
-config = { print_maps_on_exit = false; max_strlen = 128; on_stack_limit = 16; }
+config = { print_maps_on_exit = false; max_strlen = 128; on_stack_limit = 16; max_map_keys = 65536; }
 BEGIN { @kn[0] = "sync"; @kn[1] = "async"; @kn[2] = "script"; @kn[3] = "console"; @kn[4] = "http"; @kn[5] = "timer";
-  @tb = (uint64)0; @stb = (uint64)0; @tn = 0; @stn = 0; }
-usdt:L_BIN:l:eval__start { @ed[tid] = @ed[tid] + 1; }
+  @tb = (uint64)0; @stb = (uint64)0; @tn = 0; @stn = 0; @cx = 0; @peer[-1, 0] = ""; @tr[-1, 0] = 0; @trn[-1] = ""; @gen[-1] = 0; @op[-1, 0] = 0; }   // typed: L_CONN's
+L_CONN?
+usdt:L_BIN:l:eval__start
+{
+  $d = @ed[tid] + 1; @ed[tid] = $d;
+  if ($d == 1) {   // the outermost eval: the handle's bucket at its start (conn.inc), else 0
+    $h = (int64)arg1; $g = (int64)0; if (@cx && arg2 < 2) { $g = @gen[$h]; } @lg[tid] = $g;
+  }
+}
 usdt:L_BIN:l:eval__done
 /@ed[tid] > 0/
 {
   $d = @ed[tid]; @ed[tid] = $d - 1;
   if ($d == 1 && arg1 > 0) {
-    $us = (uint64)arg1 / 1000; $s = (uint64)arg2 * 8 + (uint64)arg3;   // one key: handle and kind
-    @n[$s] += 1; @ns[$s] += (int64)arg1; @tb = @tb + (uint64)arg1; @tn = @tn + 1;   // plain maps hold int64; ns
-    @sn[$s] += 1; @sns[$s] += (int64)arg1; @stb = @stb + (uint64)arg1; @stn = @stn + 1;
-    if ($us >= @mx[$s]) { @mx[$s] = $us; @smp[$s] = str(arg0, 60); }
-    if ($us >= @smx[$s]) { @smx[$s] = $us; @ssmp[$s] = str(arg0, 60); }
+    $h = (int64)arg2; $g = @lg[tid]; $k = (int64)arg3; $us = (uint64)arg1 / 1000;   // one key: handle, link, kind
+    @n[$h, $g, $k] += 1; @ns[$h, $g, $k] += (int64)arg1; @tb = @tb + (uint64)arg1; @tn = @tn + 1;   // plain maps hold int64
+    @sn[$h, $g, $k] += 1; @sns[$h, $g, $k] += (int64)arg1; @stb = @stb + (uint64)arg1; @stn = @stn + 1;
+    if ($us >= @mx[$h, $g, $k]) { @mx[$h, $g, $k] = $us; @smp[$h, $g, $k] = str(arg0, 60); }
+    if ($us >= @smx[$h, $g, $k]) { @smx[$h, $g, $k] = $us; @ssmp[$h, $g, $k] = str(arg0, 60); }
   }
 }
 interval:s:5
 {
   if (@tn > 0) {
     $t = @tb > 0 ? @tb : (uint64)1;
-    printf("%s  SOURCE          EVALS     /S  BUSY MS  SHARE   MAX MS  SLOWEST\n", strftime("%H:%M:%S", nsecs));
+    printf("%s  SOURCE        %s  EVALS     /S  BUSY MS  SHARE   MAX MS  SLOWEST\n", strftime("%H:%M:%S", nsecs),
+           @cx ? "  PEER                   TR " : "");
     for ($kv : @ns) {
-      $s = $kv.0;
-      printf("  %-8s h%-5ld %7ld %6ld %8ld %5ld%% %8ld  %s\n", @kn[(int64)($s % 8)], $s / 8, @n[$s], (uint64)@n[$s] / 5,
-             (uint64)$kv.1 / 1000000, (uint64)$kv.1 * 100 / $t, @mx[$s] / 1000, @smp[$s]);
+      $h = $kv.0.0; $g = $kv.0.1; $k = $kv.0.2; printf("  %-8s h%-5ld", @kn[$k], $h);
+      if (@cx) { printf(" %-21s  %-4s", $k < 2 && has_key(@peer, ($h, $g)) ? @peer[$h, $g] : ($k < 2 ? "?" : ""),
+                        $k < 2 && has_key(@peer, ($h, $g)) ? @trn[@tr[$h, $g]] : ""); }
+      printf(" %7ld %6ld %8ld %5ld%% %8ld  %s\n", @n[$h, $g, $k], (uint64)@n[$h, $g, $k] / 5, (uint64)$kv.1 / 1000000,
+             (uint64)$kv.1 * 100 / $t, @mx[$h, $g, $k] / 1000, @smp[$h, $g, $k]);
     }
   }
   clear(@n); clear(@ns); clear(@mx); clear(@smp); @tb = (uint64)0; @tn = 0;
 }
 END
 {
-  if (@stn > 0) { printf("\n== Session, by source\n  SOURCE          EVALS  BUSY MS  SHARE   MAX MS  SLOWEST\n"); }
+  if (@stn > 0) {
+    printf("\n== Session, by source\n  SOURCE        %s  EVALS  BUSY MS  SHARE   MAX MS  SLOWEST\n",
+           @cx ? "  PEER                   TR " : "");
+  }
   $t = @stb > 0 ? @stb : (uint64)1;
   for ($kv : @sns) {
-    $s = $kv.0;
-    printf("  %-8s h%-5ld %7ld %8ld %5ld%% %8ld  %s\n", @kn[(int64)($s % 8)], $s / 8, @sn[$s], (uint64)$kv.1 / 1000000,
-           (uint64)$kv.1 * 100 / $t, @smx[$s] / 1000, @ssmp[$s]);
+    $h = $kv.0.0; $g = $kv.0.1; $k = $kv.0.2; printf("  %-8s h%-5ld", @kn[$k], $h);
+    if (@cx) { printf(" %-21s  %-4s", $k < 2 && has_key(@peer, ($h, $g)) ? @peer[$h, $g] : ($k < 2 ? "?" : ""),
+                      $k < 2 && has_key(@peer, ($h, $g)) ? @trn[@tr[$h, $g]] : ""); }
+    printf(" %7ld %8ld %5ld%% %8ld  %s\n", @sn[$h, $g, $k], (uint64)$kv.1 / 1000000, (uint64)$kv.1 * 100 / $t,
+           @smx[$h, $g, $k] / 1000, @ssmp[$h, $g, $k]);
   }
 }

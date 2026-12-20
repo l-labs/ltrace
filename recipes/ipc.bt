@@ -14,10 +14,23 @@
 // RDMA rings and the async backlog are not seen here, nor a same-host L
 // peer's messages: they pass through a shared ring and the socket carries
 // a 1-byte wakeup each (L_RING=0 L_UDS=0 L_NT=0 on both ends: the socket).
+// On an L with the conn probes (conn.inc) the stop adds every link by
+// handle: its peer, transport, open or closed, the socket bytes it moved
+// while open (a reused handle number starts again), and for a shm or rdma
+// link its socket's wakeup bytes and that its frames pass where this cannot
+// see (the rows add up to the by-handle bytes); then the unnamed rows,
+// peer "?": bytes no open link owned (a login before its open, HTTP, a
+// refused login), each stretch between links its own row; a link opened
+// before attach names the row that collected its bytes, at its close. The
+// by-handle tables above stay 0.3.1's, per fd number. A link takes 2 keys
+// of @lb (tx, rx): at max_map_keys = 65536, set here, about 32000 links;
+// past it a row can show partial counts (more: sudo BPFTRACE_MAX_MAP_KEYS=N).
 // Tune: interval:s:5.  Run: sudo ./ltrace [PID] ipc [SEC]
-config = { print_maps_on_exit = false; max_map_keys = 4096; on_stack_limit = 16; }
+config = { print_maps_on_exit = false; max_map_keys = 65536; on_stack_limit = 16; }
 BEGIN { @dn[0] = "tx"; @dn[1] = "rx"; @tx = sum((int64)0); @rx = sum((int64)0); @n = count(); @ea = count(); @eof = count();
-  @er = count(); @ear = count(); zero(@n); zero(@ea); zero(@eof); zero(@er); zero(@ear); }
+  @er = count(); @ear = count(); zero(@n); zero(@ea); zero(@eof); zero(@er); zero(@ear);
+  @cx = 0; @peer[-1, 0] = ""; @tr[-1, 0] = 0; @trn[-1] = ""; @gen[-1] = 0; @op[-1, 0] = 0; }   // typed: L_CONN's
+L_CONN?
 tracepoint:syscalls:sys_enter_sendto, tracepoint:syscalls:sys_enter_sendmsg { @fd[tid] = args.fd * 2; }
 tracepoint:syscalls:sys_enter_recvfrom, tracepoint:syscalls:sys_enter_recvmsg { @fd[tid] = args.fd * 2 + 1; }
 tracepoint:syscalls:sys_exit_sendto, tracepoint:syscalls:sys_exit_sendmsg, tracepoint:syscalls:sys_exit_recvfrom,
@@ -25,6 +38,7 @@ tracepoint:syscalls:sys_exit_recvmsg
 /has_key(@fd, tid)/
 {
   $k = @fd[tid]; $f = $k / 2; $d = $k % 2; $r = args.ret; $x = delete(@fd, tid); @n = count(); @calls[$f, @dn[$d]] = count();
+  if ($r > 0 && @cx) { @lb[$f, @gen[$f], $d] = sum($r); }   // the handle's bucket: the open link's, else unnamed
   if ($r > 0) { @bytes[$f, @dn[$d]] = sum($r); @msg_bytes[@dn[$d]] = hist($r); if ($d) { @rx = sum($r); } else { @tx = sum($r); } }
   else if ($r == -11) { @eagain[$f, @dn[$d]] = count(); if ($d) { @ear = count(); } else { @ea = count(); } }
   else if ($r == 0) { if ($d) { @eofs[$f] = count(); @eof = count(); } }
@@ -52,4 +66,21 @@ END
   printf("\n== EAGAIN (tx: buffer full; rx: nothing yet), EOFs and errors (by errno), by handle\n"); print(@eagain, 20); print(@eofs, 20);
   print(@errs, 20);
   printf("\n== Failed descriptor calls, by call and errno\n"); print(@fd_errs);
+  if (@cx) { printf("\n== Links, by handle (fd): peer, transport, state, socket bytes seen\n"); }
+  for ($kv : @peer) {
+    $h = $kv.0.0; $g = $kv.0.1; $t = @tr[$h, $g];
+    if ($h >= 0) {
+      printf("  h%-5ld %-21s  %-4s %-6s", $h, $kv.1, @trn[$t], @op[$h, $g] ? "open" : "closed");
+      printf("  tx %ld B  rx %ld B", (int64)@lb[$h, $g, 0], (int64)@lb[$h, $g, 1]);   // measured on its socket
+      if ($t >= 2) { printf("  (wakeups: frames pass a %s, payload not seen)", $t == 2 ? "shared memory ring" : "RDMA queue pair"); }
+      printf("\n");
+    }
+  }
+  for ($kv : @lb) {   // bytes no named link owns: that handle's "?" row
+    $h = $kv.0.0; $g = $kv.0.1;
+    if (@cx && !has_key(@peer, ($h, $g)) && !has_key(@nr, ($h, $g))) {
+      @nr[$h, $g] = 1; printf("  h%-5ld %-21s  %-4s %-6s  tx %ld B  rx %ld B\n", $h, "?", "?", "?", (int64)@lb[$h, $g, 0],
+                              (int64)@lb[$h, $g, 1]);
+    }
+  }
 }

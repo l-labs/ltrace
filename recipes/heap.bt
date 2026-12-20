@@ -1,49 +1,56 @@
 // ASKS: Is memory growing, how fast, and which q stack or eval grew it?
-// READ: GROW line per growth: +KB, small/large, heap MB, qstack [eval]
+// READ: GROW or FREE line: +/-KB, small/large, heap MB, qstack [eval]
 // COST: Low-moderate: heap__grow is rare; eval__* names the line.
 // heap.bt - is memory growing, how fast, and who is growing it?
-// heap__grow (bytes, total, kind, qstack): kind 0 a small-block chunk, 1 a
-// large block (from ~2 MB) mapped or regrown; total is what L holds from the
+// heap__grow (bytes, total, kind, qstack, addr): kind 0 a small-block chunk,
+// 1 a large block (from ~2 MB) mapped or regrown; bytes < 0 a large block
+// given back (a free over the cache cap, a trim, a client's block, the old
+// place of a moved regrow): a FREE line. total is what L holds from the
 // system (not RSS); qstack the growing thread's q call stack ("(top level)"
 // outside your functions, "(worker)" on a pool thread running none). The
 // eval text is kept from eval__start/done by thread and depth ("a pool
 // thread" has none; "(no eval seen)": the main thread's began before
-// attach). Silent while L reuses its memory: a GROW line per
-// growth (the first 20 per 5 s, then a count), a 5 s line with the rate;
-// at stop the growth by q stack, by eval and by kind, and the growth as a
-// folded section (./ltrace svg draws it).
+// attach, or the L is a libl client, which has no eval probes and whose
+// qstack is "client"). Silent while L reuses its memory: a GROW or FREE line per
+// event (the first 20 per 5 s, then a count), a 5 s line with the net rate;
+// at stop the growth by q stack, by eval and by kind, what was given back
+// by kind, and the growth as a folded section (./ltrace svg draws it).
 // Tune: interval:s:5 and the 5 below.  Run: sudo ./ltrace [PID] heap [SECONDS]
 config = { print_maps_on_exit = false; max_strlen = 1024; on_stack_limit = 16; }   // a qstack is <= 255 B; 256 or 512 here: 0.27.1 emits a bad ELF
-BEGIN { @g5 = sum((uint64)0); }   // read in kernel: exists from the start (a never-written one warns)
-usdt:L_BIN:l:eval__start { $d = @ed[tid] + 1; @ed[tid] = $d; @et[tid, $d] = str(arg0, 64); }
-usdt:L_BIN:l:eval__done
-/@ed[tid] > 0/
-{ $d = @ed[tid]; $x = delete(@et, (tid, $d)); @ed[tid] = $d - 1; }
+BEGIN { @g5 = sum((int64)0); }   // read in kernel: exists from the start (a never-written one warns)
+L_EVAL?
+usdt:L_BIN:l:heap__grow
+/arg0 > 0 && arg0 < 0/   // never runs: types the eval maps, so an L without eval probes (libl) runs
+{ @ed[tid] = 0; @et[tid, 0] = str(arg3, 64); }
 usdt:L_BIN:l:heap__grow
 {
-  $kb = (uint64)arg0 / 1024; $q = str(arg3, 256);   // the q stack, read once
+  $b = arg0; $kb = (int64)((uint64)($b < 0 ? -$b : $b) / 1024); $kb = $b < 0 ? -$kb : $kb;   // < 0 a return
+  $q = str(arg3, 256);   // the q stack, read once
   $l = @ed[tid] > 0 ? @et[tid, @ed[tid]] : (tid == pid ? "(no eval seen)" : "a pool thread");
   @gl = @gl + 1; @g5 = sum($kb); @heap_mb = (uint64)arg1 / 1048576;
   if (@gl <= 20) {
-    printf("%s  GROW  +%8ld KB  %s  heap %6ld MB  %-6s  in %s  [%s]\n", strftime("%H:%M:%S", nsecs), $kb,
+    printf("%s  %s  %s%8ld KB  %s  heap %6ld MB  %-6s  in %s  [%s]\n", strftime("%H:%M:%S", nsecs),
+           $kb < 0 ? "FREE" : "GROW", $kb < 0 ? "-" : "+", $kb < 0 ? -$kb : $kb,
            arg2 == 1 ? "large" : "small", (uint64)arg1 / 1048576, tid == pid ? "main" : "worker", $q, $l);
   }
-  @grown_kb_by_qstack[$q] = sum($kb); @grown_kb_by_eval[$l] = sum($kb); @grown_kb_by_kind[arg2 == 1 ? "large" : "small"] = sum($kb);
-  @total_kb = sum($kb);
+  if ($kb >= 0) { @grown_kb_by_qstack[$q] = sum($kb); @grown_kb_by_eval[$l] = sum($kb);
+    @grown_kb_by_kind[arg2 == 1 ? "large" : "small"] = sum($kb); @total_kb = sum($kb); }
+  else { @freed_kb_by_kind[arg2 == 1 ? "large" : "small"] = sum(-$kb); }   // given back: by kind
 }
 interval:s:5
 {
   if (@gl > 0) {
-    printf("%s  heap %ld MB  +%ld KB in 5s (%ld KB/s), %ld growths\n", strftime("%H:%M:%S", nsecs), @heap_mb,
-           (uint64)@g5, (uint64)@g5 / 5, @gl);
-    if (@gl > 20) { printf("  (+%ld more GROW)\n", @gl - 20); }
+    $g = (int64)@g5; $r = (int64)((uint64)($g < 0 ? -$g : $g) / 5); $r = $g < 0 ? -$r : $r;   // BPF divides unsigned
+    printf("%s  heap %ld MB  %ld KB net in 5s (%ld KB/s), %ld events\n", strftime("%H:%M:%S", nsecs), @heap_mb,
+           $g, $r, @gl);
+    if (@gl > 20) { printf("  (+%ld more GROW/FREE)\n", @gl - 20); }
   }
   @gl = 0; zero(@g5);
 }
 END
 {
-  printf("\n== Heap grown (KB), session total, then by q stack, eval and kind\n"); print(@total_kb);
-  print(@grown_kb_by_qstack, 10); print(@grown_kb_by_eval, 10); print(@grown_kb_by_kind);
+  printf("\n== Heap grown (KB), session total, then by q stack, eval and kind; then given back, by kind\n"); print(@total_kb);
+  print(@grown_kb_by_qstack, 10); print(@grown_kb_by_eval, 10); print(@grown_kb_by_kind); print(@freed_kb_by_kind);
   printf("\n== folded KB total %ld: heap growth (KB), by q stack\n", (int64)@total_kb);
   for ($kv : @grown_kb_by_qstack) { printf("\x1e%ld %s\n", (int64)$kv.1, $kv.0); }
   printf("== end\n");

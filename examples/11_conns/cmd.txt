@@ -1,0 +1,72 @@
+# Two Linux hosts. Host 1 (AMD EPYC 9454, 48 cores, Linux 6.8; cpus 16-23), 2026-12-14 07:02-07:06 UTC: parts 1, 4, 7.
+# Host 2 (Zen 5, 16 cores, Linux 6.8; cpus 0-7), 2026-12-14 07:30-07:48 UTC: parts 2, 3, 6, 8, 9, 10. Work dir 11_conns.
+# l: an L development build that carries conn__open and conn__close (no release has them yet)
+# l21: an L development build of the release line, with the probe format but no conn probes
+# Host 1 grants RDMA queue pairs, so L_RDMA=0 keeps tcp links on tcp (as on most hosts) except in part 7.
+export PATH=/path/to/bpftrace-v0.27.1:$PATH L_RDMA=0   # ltrace needs bpftrace v0.27.1 (sudo ./ltrace setup installs it)
+srv(){ (ulimit -v 4000000; exec $1 srv.q -p $2 < /dev/null > srv.$2.log 2>&1) & S=$!; }      # S: the server's pid
+cli(){ local b=$1 n=$2 p=$3; shift 3; (ulimit -v 4000000; exec env "$@" $b $n.q $p < /dev/null > $n.$p.log 2>&1) & S=$!; }
+lt(){ sudo env PATH=$PATH ./ltrace "$@"; }
+# each server runs until killed: wait on the tracers and clients by pid, never a bare wait
+
+# 1 conns on a server and on a dialler
+srv l 8330; SV=$S                            # pid 1204864
+cli l p 8330                                 # pid 1205007: a uds link opened before the tracer attaches
+lt $SV conns 13 > conns_srv.txt 2>&1 & T1=$!
+sleep 2.5; cli l d 8330; DP=$S               # pid 1205299: tcp, uds, shm, 5 tcp + 3 same-host one-shots, hclose
+lt $DP conns 10 > conns_cli.txt 2>&1 & T2=$!
+sleep 0.5; cli l k 8330 L_UDS=0; KP=$S       # pid 1205402: a tcp link, then kill -9
+cli l v 8330                                 # pid 1205403: a shm link the server hcloses
+sleep 2.5; kill -9 $KP; wait $T1 $T2; kill $SV
+
+# 2 clients (conn.inc pasted: a row per link, PEER and TR beside each handle)
+srv l 8341; SV=$S                            # pid 2823413
+cli l p 8341                                 # pid 2823423
+lt $SV clients 11 > clients.txt 2>&1 & T1=$!
+sleep 2.5; cli l b 8341; cli l d 8341        # pids 2823638, 2823639
+wait $T1; kill $SV
+# 3 ipc (conn.inc pasted: the links section at stop)
+srv l 8342; SV=$S                            # pid 2811789
+cli l p 8342; cli l q2 8342 L_UDS=0; Q2=$S   # pids 2811907, 2811908: q2 stays open past the stop
+lt $SV ipc 11 > ipc.txt 2>&1 & T1=$!
+sleep 2.5; cli l b 8342; cli l d 8342; cli l v 8342   # pids 2812030, 2812031, 2812032
+wait $T1; kill $Q2 $SV
+# 6 handle reuse: A sends 1 MB on h5 and closes, B reuses h5 and sends a few bytes
+srv l 8346; SV=$S                            # pid 2824647
+lt $SV ipc 13 > reuse_ipc.txt 2>&1 & T1=$!; lt $SV clients 13 > reuse_clients.txt 2>&1 & T2=$!
+sleep 3; cli l a 8346 L_UDS=0; wait $S       # pid 2825474
+sleep 0.5; cli l bq 8346 L_UDS=0; B=$S       # pid 2825613
+wait $T1 $T2 $B; kill $SV
+# 7 RDMA allowed: a tcp dial is upgraded to an RDMA link (transport 3)
+L_RDMA= srv l 8336; SV=$S                    # pid 1222565
+lt $SV conns 8 > conns_rdma.txt 2>&1 & T1=$!
+sleep 2.5; cli l bq 8336 L_UDS=0 L_RDMA=; B=$S   # pid 1223050
+wait $T1; kill $SV $B
+
+# 8 a self-closing eval, then reuse: v.q asks the server to hclose its own link (async), B reuses h5
+srv l 8347; SV=$S                            # pid 2734623
+lt $SV clients 11 > selfclose_clients.txt 2>&1 & T1=$!
+sleep 3; cli l v 8347 L_UDS=0; V=$S          # pid 2735281
+sleep 1; cli l bq 8347 L_UDS=0; B=$S         # pid 2735287
+wait $T1 $V $B; kill $SV
+# 9 an HTTP GET on h5, then an IPC client on h5
+srv l 8348; SV=$S                            # pid 2826541
+lt $SV ipc 11 > http_ipc.txt 2>&1 & T1=$!
+sleep 3; curl -s -o http_get.out "http://127.0.0.1:8348/?til%2010"
+sleep 0.5; cli l bq 8348 L_UDS=0; B=$S       # pid 2827033
+wait $T1 $B; kill $SV
+
+# 10 A, opened before the tracers attach, closes; then an HTTP GET; then B; all on h5
+srv l 8349; SV=$S                            # pid 2822161
+cli l a2 8349 L_UDS=0; A=$S; sleep 1         # pid 2822251
+lt $SV ipc 13 > anon_ipc.txt 2>&1 & T1=$!; lt $SV clients 13 > anon_clients.txt 2>&1 & T2=$!
+wait $A; sleep 0.5; curl -s -o anon_get.out "http://127.0.0.1:8349/?til%2010"
+sleep 0.5; cli l bq 8349 L_UDS=0; B=$S       # pid 2822584
+wait $T1 $T2 $B; kill $SV
+# 4 an L without the conn probes
+srv l21 8333; SV=$S                          # pid 1212693
+lt $SV conns 5                               # refused before attaching, rc 1
+lt $SV clients 8 > rel_clients.txt 2>&1 & T1=$!; sleep 2.5; cli l21 b 8333; B=$S; wait $T1 $B   # pid 1213243
+lt $SV ipc 8 > rel_ipc.txt 2>&1 & T1=$!; sleep 2.5; cli l21 b 8333; B=$S; wait $T1 $B           # pid 1214002
+kill $SV
+# then: no listener left on 8300-8399

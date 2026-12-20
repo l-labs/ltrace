@@ -31,15 +31,14 @@ pub fn svg(s: &Sec) -> String { let x = s.rw.values().sum::<u64>().max(1);      
   _ => 90 }; let mut o = format!(concat!("<svg xmlns=\"http://www.w3.org/",     // blocked blue, waits purple,
   "2000/svg\" width=\"1200\" height=\"{}\" font-family=\"monospace\" ",         // memory green; no script:
   "font-size=\"12\"><text x=\"10\" y=\"20\" font-size=\"15\">{}</text>",        // a frame's <title> is its
-  "<text x=\"10\" y=\"38\">{} {} in all{}</text>"), h, esc(&s.t),               // hover
-  dc(x / dv, dv), un, if x < s.n { format!("; {}% of the total is not drawn",   // the integrity total: rows
-  (s.n - x) * 100 / s.n) + " (a map was full)" } else { String::new() });       // lost to a full map are said
- let mut bar = |l: usize, n: &str, a: u64, b: u64| { let w = px(b) - px(a);     // one frame [a, b) at depth l,
-  if w < 1 { return; } let (bx, by) = (px(a), h - 16 * l - 20);                 // < 0.1 px: a long tail adds
-  let c = n.bytes().fold(2166136261u32, |v, c| (v ^ u32::from(c))               // no bytes; FNV: a name keeps
-   .wrapping_mul(16777619)) % 40 + hu; let f = (w / 73) as usize;               // its colour; f chars fit
-  let lb: String = if n.chars().count() <= f { n.into() } else if f > 2 {       // the label, cut with ".."
-   n.chars().take(f - 2).collect::<String>() + ".." } else { String::new() };   // to the bar's width
+  "<text x=\"10\" y=\"38\">{} {} in all{}</text>"), h, esc(&s.t), dc(x / dv,    // hover text; the integrity
+ dv), un, if x < s.n { format!("; {}% of the total is not drawn", (s.n - x) *   // total: rows lost to a full map
+ 100 / s.n) + " (a map was full)" } else { String::new() }); let mut bar = |l:  // are said; one frame [a, b) at
+ usize, n: &str, a: u64, b: u64| { let w = px(b) - px(a); if w < 1 { return; }  // depth l, < 0.1 px: a long tail
+ let (bx, by) = (px(a), h - 16 * l - 20); let c = n.bytes().fold(2166136261u32, // adds no bytes; FNV: a name keeps
+ |v, c| (v ^ u32::from(c)).wrapping_mul(16777619)) % 40 + hu; let f = (w / 73)  // its colour; f chars fit: the
+ as usize; let lb: String = if n.chars().count() <= f { n.into() } else if f >  // label, cut with ".." to the
+ 2 { n.chars().take(f - 2).collect::<String>() + ".." } else { String::new() }; // bar's width
   let _ = write!(o, concat!("<g><title>{} ({} {}, {}%)</title><rect x=\"{}\" ", // hover: name, weight, %;
    "y=\"{}\" width=\"{}\" height=\"15\" fill=\"hsl({},70%,62%)\"/><text ",      // the bar, its hue, its
    "x=\"{}\" y=\"{}\">{}</text></g>"), esc(n), dc((b - a) / dv, dv), un,        // label inset 3 px (each

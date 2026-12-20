@@ -20,14 +20,24 @@ The recipes follow Brendan Gregg's methods:
   call stack.
 
 **Needs:** Linux x86-64 with uprobes and BPF, root, and an L build with the current probe format
-(an older L is refused before attaching). `setup` installs the tracer, bpftrace 0.27.1, if the host
+(an older L is refused before attaching). `conns`, and the peer columns of `clients` and `ipc`, need
+an L that also carries the conn probes: on one without them `conns` is refused before attaching and
+the other two run without the columns. `setup` installs the tracer, bpftrace 0.27.1, if the host
 lacks it.
+
+**A client or an embedding host** (a program linking `libl.so` or `libembedl.so`, not the L binary)
+is an L too: ltrace finds the library in the process's maps and traces that. `leak`, `heap` and
+your own scripts on the `sdk__*` and `heap__grow` probes work against a `libl` client (`heap`
+without its eval column: a client runs no q); every other recipe reads the engine's probes
+(`eval__*`, the q frames), which `libl` does not carry, and is refused before attaching, naming the
+probe. A host linking `libembedl` carries the engine's probes, so the
+recipes run there too.
 
 ## Install
 
 ```sh
-curl -fsSLo ltrace https://github.com/l-labs/ltrace/releases/download/v0.3.1/ltrace-x86_64
-echo "4509d0e6018c789a858effc8937b8c1711c1cf8ceec474c9abe9aa0a842ac95b  ltrace" | sha256sum -c
+curl -fsSLo ltrace https://github.com/l-labs/ltrace/releases/download/v0.4.0/ltrace-x86_64
+echo "98851d2f12e9f0402773e2a08cc2acee829fca981cc41f447bad0744e9e9901a  ltrace" | sha256sum -c
 chmod +x ltrace
 sudo ./ltrace setup           # check the host; install bpftrace 0.27.1 if none works
 sudo ./ltrace evals 10        # queries over 50 ms for 10 s, then latency by kind, counts by handle
@@ -70,7 +80,9 @@ sudo ./ltrace tsa 5           # where each thread's time goes, and which recipe 
 ```
 
 - **Seconds** stop the run and print its tables; the count starts at launch, so about the first
-  second goes to attaching. Without a number, Ctrl-C stops it.
+  second goes to attaching. Several tracers starting on one L at once take longer (over 2.5 s with
+  two or three sessions); what happens before a run attaches is not seen. Without a number, Ctrl-C
+  stops it.
 - **Output** comes in three kinds. A named line the moment something notable happens (`SLOW`,
   `GROW`, `WHOLE`, `ERR`, `LOAD`, `READ`, `LONG WAIT`, `SLOW DOOR`; the first 20 per 5 s, then a
   count). A periodic line, every 5 s (`top` 2 s, `cpu` 1 s), printed only while there is activity,
@@ -143,7 +155,8 @@ the event rate; the [costs](#what-a-recipe-costs) section has the measurements.
 |---|---|---|---|
 | `top` | What is L doing now? Every 2 s of activity: evals, top q functions, heap growth, errors, decodes, pool, doors, lock waits; session totals at stop. | high | |
 | `evals` | Which queries take over 50 ms, how is latency spread by kind (sync, async, script, console, http, timer), and how many evals came from each handle? | low to moderate | |
-| `clients` | Which source (a client handle, a script, the console, a timer) keeps L busiest: evals, busy ms, share? | low to moderate | |
+| `clients` | Which source (a client handle, a script, the console, a timer) keeps L busiest: evals, busy ms, share? With the conn probes, each handle's peer and transport. | low to moderate | |
+| `conns` | Who connects, from where, over what (tcp, uds, shm, rdma), how long do links live, and which end ends them? Churn per second; why counts (hclose, one-shot, died) by peer. | low | |
 | `calls` | Which q functions take the most time (self and inclusive), and which have a slow single call? L's own functions are listed apart. | high | |
 | `bangs` | Which `-N!` doors are hot or slow, and which q function calls them? | high | |
 
@@ -153,11 +166,12 @@ the event rate; the [costs](#what-a-recipe-costs) section has the measurements.
 |---|---|---|---|
 | `errors` | Which errors does L raise, even ones `@[...]` traps, from which q stack and evaluation? | low to moderate | |
 | `heap` | Is L's heap growing, how fast, small chunks or large blocks, and which q stack grew it? | low to moderate | KB grown |
+| `leak` | Which large mappings did L take and not give back, at what C site and q stack? Works on a client (`libl`). | low | |
 | `files` | Where do `\l` loads and file and column reads spend their time? Which reads take over 5 ms? | low | read ns |
 | `decodes` | Which compressed columns does L decode, and which does it decode whole (1000 lanes or more)? | high on a compressed database | decode ns |
 | `pool` | Is the `-s N` worker pool busy, idle or skewed across slots? | high under parallel load | |
 | `locks` | Which of L's internal locks do threads wait on, for how long, from which q stack? | only on a contended wait | wait ns |
-| `ipc` | Which sockets move bytes, fill up (a send that gets `EAGAIN`), hit EOF or fail? | moderate, host-wide | |
+| `ipc` | Which sockets move bytes, fill up (a send that gets `EAGAIN`), hit EOF or fail? With the conn probes, each handle's peer, and the shm and rdma links whose bytes no socket carries. | moderate, host-wide | |
 | `faults` | Which q functions fault pages in: new memory, or mapped columns? Major faults listed apart. | low to moderate | faults |
 
 **TSA: where does each thread's time go?**
@@ -432,11 +446,129 @@ evaluation, which may explain little of the total. `evals` prints the first 20 e
 excluding and including the functions it calls) or `cpu` find where the q code spends it; `tsa`
 whether threads run, queue, wait on a lock or block. A busy client handle: `ipc` under the same
 handle number; `errors` for repeated failures (client logs confirm retries). To name the peer
-behind `hN`, log `.z.w`, the address `.z.a` and the user `.z.u` in `.z.pg`, `.z.ps`, `.z.ph` or
-`.z.pp`. If timer work materially affects latency, shorten `.z.ts` or lengthen `\t`; here it took
+behind `hN` on an L without the conn probes, log `.z.w`, the address `.z.a` and the user `.z.u` in
+`.z.pg`, `.z.ps`, `.z.ph` or `.z.pp`. If timer work materially affects latency, shorten `.z.ts` or lengthen `\t`; here it took
 5 ms in the whole run.
 
-**Cost:** low to moderate: `eval__start` and `eval__done`, two events an eval.
+**With the conn probes.** On an L that carries `conn__open` and `conn__close`, `clients` also names
+each client handle's link: `PEER`, the other end (`a.b.c.d:port` over tcp and rdma, `unix:PID` over
+a Unix socket or a shared memory ring), and `TR`, its transport. A busy tcp client and a shm one,
+with a link that opened before the attach (`?` until it closes; its close names it) and the link
+that then reused its handle, `h5`:
+
+```text
+ltrace: clients on L 2823413 for 11s; Ctrl-C stops and prints
+Attached 8 probes
+07:47:17  SOURCE          PEER                   TR   EVALS     /S  BUSY MS  SHARE   MAX MS  SLOWEST
+...
+  sync     h7     unix:2823638           shm     9269   1853       12     5%        0  sum til 100000
+  sync     h6     127.0.0.1:41226        tcp    18539   3707      222    94%        0  count string til 1000
+  sync     h5     unix:2823423           uds       20      4        0     0%        0  sum til 1000
+  sync     h5     127.0.0.1:41240        tcp        3      0        0     0%        0  1+1
+```
+
+With the probes a client source is a link, not a handle number: when a new link reuses `h5`, it
+gets its own row, beside the earlier link's, each with its own peer, evals and busy time. An eval
+is charged to the link open when it starts, so one that closes its own link (`hclose .z.w`) stays
+on that link. Work with no open link seen (a link opened before the attach) goes to an unnamed `?`
+row until that link's close names it; work after that starts a fresh `?` row. Only `sync` and
+`async` rows show a peer: an `http` source never takes an IPC link's name. Without the probes the columns are left out and the
+rows are per handle number, as before. Each row is a map key: the recipe raises bpftrace's limit
+to 65536 keys a map (see [Limits](#limits)).
+
+**Cost:** low to moderate: `eval__start` and `eval__done`, two events an eval; with the conn
+probes, two more a link.
+
+### `conns`
+
+Who connects, from where, over what, for how long, and which end ends each link? It reads two
+probes: `conn__open` fires at each end of a link once its transport is final, `conn__close` as it
+is torn down. Needs an L with the conn probes; on one without them it is refused before attaching
+(`ltrace: conns needs an L build with the conn__open probe`). Captured on a server while one client
+was killed with `kill -9`, one asked the server to `hclose` it, one opened before the attach, and
+one dialled a tcp, a uds and a shm link and eight one-shots (the whole case, with the dialler's
+view, is [examples/11_conns](examples/11_conns/NOTE.md)):
+
+```sh
+sudo ./ltrace 1204864 conns 13
+```
+
+```text
+ltrace: conns on L 1204864 for 13s; Ctrl-C stops and prints
+Attached 5 probes
+07:02:48  OPEN   127.0.0.1:58816        tcp  in  ubuntu   h6
+07:02:48  OPEN   unix:1205403           shm  in  ubuntu   h7
+07:02:48  CLOSE  unix:1205403           shm  in  hclose   h7     lived 184 us
+07:02:50  CLOSE  127.0.0.1:58816        tcp  in  died     h6     lived 2495710 us
+07:02:50  CLOSE  unix:1205007           uds  ?   died     h5     (opened before attach)
+07:02:50  OPEN   127.0.0.1:58824        tcp  in  ubuntu   h5
+07:02:50  OPEN   unix:1205299           uds  in  ubuntu   h6
+07:02:50  OPEN   unix:1205299           shm  in  ubuntu   h7
+07:02:50  OPEN   127.0.0.1:58838        tcp  in  ubuntu   h8
+07:02:50  CLOSE  127.0.0.1:58838        tcp  in  died     h8     lived 116 us
+07:02:50  OPEN   127.0.0.1:58840        tcp  in  ubuntu   h8
+07:02:50  CLOSE  127.0.0.1:58840        tcp  in  died     h8     lived 86 us
+07:02:50  OPEN   127.0.0.1:58854        tcp  in  ubuntu   h8
+07:02:50  CLOSE  127.0.0.1:58854        tcp  in  died     h8     lived 85 us
+07:02:50  OPEN   127.0.0.1:58868        tcp  in  ubuntu   h8
+07:02:50  CLOSE  127.0.0.1:58868        tcp  in  died     h8     lived 83 us
+07:02:50  OPEN   127.0.0.1:58880        tcp  in  ubuntu   h8
+07:02:50  CLOSE  127.0.0.1:58880        tcp  in  died     h8     lived 83 us
+07:02:50  OPEN   unix:1205299           uds  in  ubuntu   h8
+07:02:50  CLOSE  unix:1205299           uds  in  died     h8     lived 76 us
+07:02:52  opens 13  closes 14  live 0  churn 5/s
+  (+7 more OPEN/CLOSE)
+
+== Links, by peer, transport and side (in accepted, out dialled, ? opened before attach)
+  PEER                   TR   SIDE  OPENS CLOSES   OPEN  HCLOSE ONE-SHOT   DIED  SHORTEST US
+  unix:1205007           uds  ?         0      1      0       0        0      1            -
+  127.0.0.1              tcp  in        7      7      0       0        0      7           83
+  unix:1205299           uds  in        4      4      0       0        0      4           44
+  unix:1205403           shm  in        1      1      0       1        0      0          184
+  unix:1205299           shm  in        1      1      0       0        0      1         1868
+
+== Link lifetimes (us), by transport (links opened since attach)
+...
+@lifetime_us[tcp]:
+[64, 128)              5 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[256K, 512K)           1 |@@@@@@@@@@                                          |
+[2M, 4M)               1 |@@@@@@@@@@                                          |
+
+== Peers with the most links under 10 ms
+@under_10ms[unix:1205403, shm]: 1
+@under_10ms[unix:1205299, shm]: 1
+@under_10ms[unix:1205299, uds]: 4
+@under_10ms[127.0.0.1, tcp]: 5
+```
+
+- **`OPEN` and `CLOSE` lines**, the first 20 in each 5 s, then `(+N more OPEN/CLOSE)`, at stop
+  too: the peer, the transport (`tcp`, `uds`, `shm` a same-host ring, `rdma`), the side (`in`
+  accepted, `out` dialled, `?` opened before the attach), a word and this end's handle. An `OPEN`'s
+  word is the login user on the accepting end, `one-shot` on a `` `:host:port "msg" `` call's
+  dialling end (blank on its other links). A `CLOSE`'s word says why: `hclose` (closed here), `one-shot` (a one-shot's own close), `died` (the other end
+  closed it, or a send or receive failed: `errors` names the failure); then its life, or
+  `(opened before attach)`, which is never timed.
+- **The 5 s line**: opens and closes in the 5 s, links `live` (opened since the attach and still
+  open) and churn, (opens + closes) / 5.
+- **`== Links, by peer, transport and side`**: the session. An accepted tcp or rdma link's port is
+  the client's ephemeral one, so those rows key by address alone (`127.0.0.1`: seven links, all
+  `died` here); a dialled one keeps the server's port; a Unix peer is `unix:PID`, the other L's
+  process id. `OPEN` is opens minus closes, the links still open; a `?` row reads 0, since its
+  opens were never seen. `SHORTEST US` is the shortest life (`-` untimed).
+- **`== Link lifetimes`**: a histogram per transport, us, of links opened since the attach. The
+  two long tcp lives are the killed client (2.5 s) and the dialler's own link (0.5 s).
+- **`== Peers with the most links under 10 ms`**: the churners: who opens links that close at once.
+
+The server sees each of its client's one-shots as an accepted link that `died`: only the dialling
+end can tell a one-shot. Process exit closes nothing: a link open when L exits has no `CLOSE`.
+
+**Next.** A peer with many short links: make it keep one link (`hopen` once), or find why its
+links die (`errors` on both ends for `'snd`, `'rcv`, `'close`). Many links `died` on a server
+whose clients should stay: `errors` and the clients' logs. A link that lives far longer than its
+work: `clients` shows what it sends. `.Q.hinfo .z.H` lists the links open now, the ones opened
+before the attach included.
+
+**Cost:** low: `conn__open` and `conn__close`, two events in a link's life.
 
 ### `calls`
 
@@ -603,7 +735,7 @@ Attached 7 probes
 - **`@raised`** prints every failing pair, and is absent here: no recorded door call raised. An
   error raised outside a door is not here (`errors` sees it).
 
-Door 52 (the `.dbg.probe`, `.z.tick` and `.z.tock` marks) is left out; a `\l` calls `-1!` once a
+Door 52 (the `.dbg.probe`, `.dbg.tick` and `.dbg.tock` marks) is left out; a `\l` calls `-1!` once a
 line; a door running at attach is skipped. Doors nest (`-32!` runs `.Q.btoa`), and an outer door's
 time includes any door it calls. Look closer at `SLOW DOOR` lines, a histogram moving right, a jump
 in rate or `@total_us` for one pair, an unexpected `@raised`, or doors that should not be on a hot
@@ -745,6 +877,96 @@ rising while `heap` is silent: `faults` (and `files` for mapped columns). Worker
 blocks together and stalling: `locks` (`mg` is the large-block cache lock) or `tsa`.
 
 **Cost:** low to moderate: `heap__grow` is rare; `eval__start`/`eval__done` name the evaluation.
+
+### `leak`
+
+Use `leak` when a process holding L keeps more memory than its work explains: RSS or the count of
+mappings grows across rounds that should return to the same place, or stays up after the work
+(a client's `l_stop`) is done. `leak` pairs each large block L takes with the one that gives it
+back, by address, and prints what is still held when the run stops or the traced process exits.
+Its source is L's own `heap__grow` probe wherever the image carries it (the L server, `libembedl` and
+`libl` from lv4-beta-20261220-1): a growth fires with the block's address, a return with negative bytes and the
+same address. On an image without the probe (a `libl` before lv4-beta-20261220-1), `leak` falls back to uprobes
+on libc's `mmap`, `munmap` and `mremap`, filtered to calls from L's image; the runs below are that
+fallback. An L server or `libembedl` before lv4-beta-20261220-1 carries `heap__grow` with no address (its fifth
+argument is always 0, and it never fires on a return), so `leak` stops at its first growth with
+`this L's heap__grow carries no addr`: trace an lv4-beta-20261220-1 or later build. To tell beforehand, `readelf
+-n` on the image: an lv4-beta-20261220-1 `heap__grow` note's fifth argument is a register (such as `-8@%rdx`), an older
+one's the constant `-8@$0`. Captured on a Zen 5 host against a C client of
+`libl` that makes 30 requests for `enlist 131072?100` (a 1 MiB reply) over one link, then stops
+and exits; first on the parent of the client-block fix, then with it (`BUILD` stands for the
+build directory):
+
+```sh
+sudo ./ltrace 188053 leak       # the client's PID; the run ends when it exits
+```
+
+```text
+ltrace: leak on L 188053; Ctrl-C stops and prints
+Attached 7 probes
+leak: C sites are offsets into /proc/188053/root/BUILD/lib/libl.so.5.0.0
+
+== Held at stop: L's large mappings taken during the trace and not returned
+OUT      1024 KB  age    953 ms  tid 188053  +0x13e02  in [no frame root];;
+OUT      1024 KB  age    953 ms  tid 188053  +0x13e02  in [no frame root];;
+held 2 blocks, 2048 KB
+```
+
+With the fix, the same client:
+
+```text
+ltrace: leak on L 190490; Ctrl-C stops and prints
+Attached 7 probes
+leak: C sites are offsets into /proc/190490/root/BUILD/lib/libl.so.5.0.0
+
+== Held at stop: L's large mappings taken during the trace and not returned
+held 0 blocks, 0 KB
+```
+
+- **`Attached 7 probes`**: the start, the end, and five in libc held to this process (`-p`): the
+  entry and return of `mmap` and `mremap`, and the entry of `munmap`. With the probe source it is
+  `Attached 4 probes` (the start, the end, `heap__grow` twice), an `OUT` line's site is `+0x0` and
+  its q stack the probe's (`client` in `libl`).
+- **`OUT`**, one per block still mapped: its size, how long before the stop it was taken, the
+  thread, the C site and the q stack. The site is the return address of L's `mmap` call as an
+  offset into the image named on the `leak:` line: `addr2line -fe libl.so.5.0.0.twin 0x13e02`
+  prints `m1_slow`, L's large-block allocator. `[no frame root]`: `libl` runs no q, so it has no q
+  frames; in an L the q stack shows here.
+- **`held`**: the count and total. Here the client had stopped and exited, yet two 1 MiB blocks
+  were still mapped: the large-block cache kept a client's freed blocks for reuse with no client
+  left to reuse them. On the fix, a client's block is cached only while a client is live, so the
+  stop gives them back: `held 0 blocks`.
+
+What it counts, and what it can miss:
+
+- Only mappings of 1 MiB or more, private and anonymous, with no address hint: L's large blocks
+  and the chunks it carves small blocks from.
+- Only L's own calls: the `mmap` must return into L's image (the L binary, `libl.so` or
+  `libembedl.so`), so a host program's own mappings never show. A mapping L makes through another
+  library (a `malloc` large enough to be mapped) is not seen; nor is one taken before the attach.
+- Held is not leaked: L keeps a block it may reuse, and the chunks for small blocks stay. Read the
+  list after work that should have returned everything, and compare two rounds: a block a second
+  round adds is the finding.
+- A block given back in pieces is followed only by its head and by a trim of its tail right after
+  it was taken. A tail trimmed later (as `mos_dd` trims the MOS reservation) shows its full size
+  as held.
+- One L image is traced: the L binary, else the first `libl.so*` or `libembedl.so*` mapped that
+  carries L's probes. A second L image in the same process is not seen.
+- The image's address range is found in `/proc/PID/maps` by the file's inode and the path maps
+  shows, not by the device: under overlayfs, maps can name a different device than `stat`. When no
+  range is found, `leak` refuses with `IMAGE: no range in its maps` rather than run, because an
+  empty range would read as `held 0 blocks`. That happens when the library was replaced on disk
+  while the process ran (maps says `(deleted)`). Checked on a Zen 4 host (kernel 6.8) against a C client
+  of `libl` before the block-cache fix: with the library under an overlayfs mount in its own
+  mount namespace (`unshare -m`), maps and `stat` agreed (`00:a7b`), and both the old and new
+  match found the two held 1024 KB blocks. With the library replaced on disk under the running
+  client, the old device and inode match printed `held 0 blocks, 0 KB`, and this one refuses.
+
+**Next.** A site in `m1_slow` held after a client's `l_stop`: that is L's block cache, and the fix
+above. A site that grows per round in an L: `heap` for the q stack that grew it, then the q code.
+
+**Cost:** low: one uprobe on each `mmap`, `munmap` and `mremap` the process makes, whatever the
+size; the size and caller tests run in the kernel.
 
 ### `files`
 
@@ -1081,7 +1303,9 @@ lock L does not probe reads as idle); `pool` compares chunk times and balance ac
 
 Which of L's sockets move bytes, fill their send buffer, close or fail? It traces the socket
 system calls (send, receive, and failed `accept4`, `connect`, `socket`, and an `openat` out of
-descriptors); it sees neither RDMA rings nor L's in-process async send backlog.
+descriptors); it sees neither RDMA rings nor L's in-process async send backlog. On an L with the
+conn probes it names, at stop, each link's peer by handle, and the shm and rdma links whose bytes
+no socket carries.
 
 ```sh
 sudo ./ltrace 367658 ipc 8
@@ -1138,6 +1362,55 @@ Attached 15 probes
   on the same host L tries a local socket before TCP, so it may not be a failed `hopen`: `errors`
   shows `'hopen_fail` when it is), `24` `EMFILE` (L is out of descriptors), `23` `ENFILE` (the
   host is). Empty: none.
+
+- **`== Links, by handle (fd)`**, on an L with the conn probes only: each link seen during the run,
+  its handle, peer, transport, `open` or `closed`, and the socket bytes it moved, counted per link
+  (a link that reuses a handle number starts from 0); a `shm` or `rdma` link says its frames pass
+  where this recipe cannot see, instead of showing it idle. A link's bytes are those moved while
+  it was open (for a `shm` or `rdma` link, its socket's wakeups); the rest go to an unnamed `?` row
+  of that handle, one for each stretch between
+  links: a login's own handshake before its open, an HTTP request, a refused login. A link opened
+  before the attach names, at its close, the row that collected its bytes, and the handle moves on
+  to a fresh `?` row.
+  The by-handle tables above stay per fd number. From
+  [examples/11_conns](examples/11_conns/NOTE.md) (a busy tcp client `h7`, shm links with their
+  sockets' wakeup bytes, a dialler's links and one-shots, each login before its open on a `?` row,
+  `h6`'s uds link opened before the attach with only its own `rx 1920 B`, and `h5`'s `?` row: a tcp
+  link opened before the attach and still open at the stop; per handle the rows add up to `@bytes`):
+
+```text
+== Links, by handle (fd): peer, transport, state, socket bytes seen
+  h7     127.0.0.1:47516        tcp  closed  tx 529440 B  rx 3309000 B
+  h9     127.0.0.1:47524        tcp  closed  tx 48 B  rx 264 B
+  h13    127.0.0.1:47536        tcp  closed  tx 16 B  rx 88 B
+  h8     unix:2812030           shm  closed  tx 16479 B  rx 16545 B  (wakeups: frames pass a shared memory ring, payload not seen)
+  h12    unix:2812031           uds  closed  tx 16 B  rx 88 B
+  h13    unix:2812031           uds  closed  tx 16 B  rx 88 B
+  h12    127.0.0.1:47530        tcp  closed  tx 16 B  rx 88 B
+  h9     unix:2812032           shm  closed  tx 1 B  rx 1 B  (wakeups: frames pass a shared memory ring, payload not seen)
+  h12    127.0.0.1:47556        tcp  closed  tx 16 B  rx 88 B
+  h12    127.0.0.1:47566        tcp  closed  tx 16 B  rx 88 B
+  h10    unix:2812031           uds  closed  tx 48 B  rx 264 B
+  h12    127.0.0.1:47550        tcp  closed  tx 16 B  rx 88 B
+  h6     unix:2811907           uds  closed  tx 320 B  rx 1920 B
+  h12    unix:2812031           uds  closed  tx 16 B  rx 88 B
+  h11    unix:2812031           shm  closed  tx 3 B  rx 3 B  (wakeups: frames pass a shared memory ring, payload not seen)
+  h12    ?                      ?    ?       tx 25 B  rx 32 B
+  h10    ?                      ?    ?       tx 25 B  rx 32 B
+  h5     ?                      ?    ?       tx 800 B  rx 4400 B
+  h12    ?                      ?    ?       tx 25 B  rx 32 B
+  h12    ?                      ?    ?       tx 25 B  rx 32 B
+  h9     ?                      ?    ?       tx 25 B  rx 33 B
+  h12    ?                      ?    ?       tx 25 B  rx 32 B
+  h11    ?                      ?    ?       tx 25 B  rx 33 B
+  h9     ?                      ?    ?       tx 25 B  rx 32 B
+  h12    ?                      ?    ?       tx 25 B  rx 32 B
+  h12    ?                      ?    ?       tx 25 B  rx 32 B
+  h13    ?                      ?    ?       tx 25 B  rx 32 B
+  h7     ?                      ?    ?       tx 25 B  rx 32 B
+  h13    ?                      ?    ?       tx 25 B  rx 32 B
+  h8     ?                      ?    ?       tx 25 B  rx 33 B
+```
 
 **Next.** A handle with the traffic or the `tx full`: find `h5` in `clients` (load and a sample
 query) and `evals` (queries over 50 ms); a handle number can be reused after a disconnect.
@@ -1587,21 +1860,24 @@ usdt:/proc/391550/exe:l:task__done
 usdt:/proc/391550/exe:l:task__start
 ```
 
-- **19 distinct public probes** in alphabetical order; the order means nothing about time, and the
+- **19 distinct public probes** (21 on an L with the conn probes) in alphabetical order; the order means nothing about time, and the
   output is the same whatever L is doing. `__start` and `__entry` mark the start of an operation,
   `__done` and `__return` its end.
 - **Each line** is a bpftrace probe in four fields: `usdt` (a probe compiled into the program),
   `/proc/391550/exe` (the target, PID 391550), `l` (L's provider) and the probe name.
-- **Eleven families** (the name before `__`): `bang` `-N!` doors (L's numbered system functions,
-  such as `-16!`, and `0N!`), `decode` compressed column decodes, `error` raises (trapped ones
+- **Eleven families** (the name before `__`; twelve with `conn`): `bang` `-N!` doors (L's numbered
+  system functions, such as `-16!`, and `0N!`), `conn` links opened and closed, `decode` compressed
+  column decodes, `error` raises (trapped ones
   too), `eval` evaluations, `function` q function calls, `heap` heap growth, `load` `\l` loads,
-  `lock` contended waits on L's locks, `mark` the marks q places (`.dbg.probe`, `.z.tick`,
-  `.z.tock`), `read` file and column reads, `task` the `-s N` pool's chunks.
+  `lock` contended waits on L's locks, `mark` the marks q places (`.dbg.probe`, `.dbg.tick`,
+  `.dbg.tock`), `read` file and column reads, `task` the `-s N` pool's chunks.
 - **`list all`** also prints L's internal `l:*` probes, which are not a stable interface.
 
 Recipes and your own scripts need `bang__start`: without it every recipe refuses with `this
 ltrace needs an L build with the new probe format`. A count below 19 alone does not mean the build
-is incompatible. Common errors: `process PID has no L probes` (no `l:eval__start`: check the PID),
+is incompatible. A recipe that names a probe this L lacks (`conns` on an L without `conn__open`) is
+refused before attaching: `conns needs an L build with the conn__open probe`. Common errors:
+`process PID has no L probes` (no `l:eval__start`: check the PID),
 `no process PID`, `cannot read /proc/PID/exe` (check that the process exists and is visible),
 `no running L found`, `several L processes; give a PID:` (each PID with its command line), and
 `needs root`.
@@ -1610,7 +1886,7 @@ is incompatible. Common errors: `process PID has no L probes` (no `l:eval__start
 first-minute recipes, or the recipe for a family: `evals` or `clients` (`eval`), `calls`
 (`function`), `bangs`, `errors`, `heap`, `files` (`load`, `read`), `decodes`, `pool` (`task`),
 `locks`. In your own script write `usdt:L_BIN:l:<probe>` ([Your own script](#your-own-script) lists
-each probe's arguments); for marks of your own, call `.dbg.probe`, `.z.tick` or `.z.tock` and
+each probe's arguments); for marks of your own, call `.dbg.probe`, `.dbg.tick` or `.dbg.tock` and
 attach to `l:mark`. No `bang__start`: use a compatible L build. No L probes found: check the PID
 (`.z.i` in L) and that L is running.
 
@@ -1663,7 +1939,7 @@ not consult the verdict, so some may still run, depending on which check failed.
   - `cache: /var/cache/ltrace mode 755`: root-owned and not group- or world-writable.
 - **`WARN L: several L processes; give a PID:`**, then one indented `PID  command line` row per L;
   the seven rows are left out here. With one L the row reads
-  `PASS L: pid <PID>, 19 public probes: probe format ok`. It also warns when no L is found,
+  `PASS L: pid <PID>, 21 public probes: probe format ok` (19 on an L without the conn probes). It also warns when no L is found,
   `none visible without root`, or on an older probe format.
 - **`PASS sched`**: BTF, scheduler statistics and a `finish_task_switch` kprobe target, which `tsa`
   and `off` need. A `WARN` means `setup` could not confirm them; other recipes do not depend on it.
@@ -1857,8 +2133,10 @@ Requirements, in full:
 
 - Linux on x86-64 with uprobes and BPF (`CONFIG_UPROBE_EVENTS`, `CONFIG_BPF_SYSCALL`). Tested on
   Ubuntu 24.04, kernel 6.8. L builds for other architectures carry no probes.
-- An L build with the current probe format: nineteen public probes in eleven families. `setup`'s
-  `L` row and every run check the format before attaching.
+- An L build with the current probe format: nineteen public probes in eleven families, and for
+  `conns` and the peer columns of `clients` and `ipc` the conn family's two more. `setup`'s `L`
+  row and every run check the format before attaching, and a run refuses a recipe whose probes the
+  L lacks.
 - root, to attach.
 - bpftrace 0.27.1 or newer (the version the recipes were tested on). Older versions can drop
   `count()` and `sum()` updates when two CPUs add to the same key at once, and mis-order `END`
@@ -1895,7 +2173,9 @@ line in your copy and edit it there.
 the internal ones are not a stable interface. The arguments follow one rule: `arg0` is the subject
 (a name, text or path: `str(arg0)`), `arg1` is `dur_ns` on every `__done` probe and on
 `function__return` (0 when it began before the tracer attached), and a raw L value comes last, at
-most five arguments:
+most five arguments. On `conn__close`, `dur_ns` is 0 only when no tracer had `conn__close` armed at
+the link's open: a link opened under an earlier tracer session closes with its real life, though
+`ltrace conns` still shows that close as `?`, untimed, since it saw no open:
 
 | probe | arguments |
 |---|---|
@@ -1907,9 +2187,10 @@ most five arguments:
 | `task__start` / `task__done` | `slot, lo, hi` / `slot, dur_ns, lanes` |
 | `lock__wait__start` / `lock__wait__done` | `lock_name, lock_id` / `lock_name, dur_ns, lock_id, qstack` (lock names above) |
 | `bang__start` / `bang__done` | `n, text, x` / `n, dur_ns, is_err` (`-16!` is 16; `0N!` is -2147483648) |
-| `heap__grow` | `bytes, total, kind, qstack` (kind 0 a small-block chunk, 1 a large block) |
+| `heap__grow` | `bytes, total, kind, qstack, addr` (kind 0 a small-block chunk, 1 a large block; bytes < 0 a large block returned) |
 | `error` | `text, qstack` |
-| `mark` | `name, val_str, kind, x` (kind 0 `.dbg.probe`, 1 `.z.tick`, 2 `.z.tock`) |
+| `mark` | `name, val_str, kind, x` (kind 0 `.dbg.probe`, 1 `.dbg.tick`, 2 `.dbg.tock`) |
+| `conn__open` / `conn__close` | `peer, handle, transport, flags, user` / `peer, dur_ns, handle, transport, why` (transport 0 tcp, 1 uds, 2 shm, 3 rdma; flags 1 dialled, 3 a one-shot; why 0 `hclose`, 1 one-shot, 2 died) |
 
 A `qstack` is the thread's q call stack, outermost first, joined by `;`, L's own functions left out
 (`(top level)` outside yours, `(worker)` on a pool thread running none). The raw values (`msg`,
@@ -1934,7 +2215,7 @@ small script):
 | tier | recipes | what fires | advice |
 |---|---|---|---|
 | only when contended | `locks` | a wait for a lock another thread holds | nothing fires while no lock is contended; cost grows with contention |
-| low | `files` | each `\l` load and file or column read | cost follows the rate of loads and reads |
+| low | `files`, `conns` | each `\l` load and file or column read; each link opened or closed | cost follows the rate of loads and reads, or of links |
 | low to moderate | `evals`, `clients`, `heap`, `errors` | one or two events per message, console line, HTTP request or timer tick; their own probes carry the q stack, so no `function__*` | fine on typical servers; a large `\l` fires per script line |
 | low to moderate | `cpu`, `faults` | a timer sample (99 a second per CPU) or 1 page fault in 100; each L sample reads its q frames | fine for a few minutes |
 | moderate | `tsa`, `ipc` | every context switch and system call on the host (tracepoints are global; `-p` filters inside the program), or every socket call | fine for minutes on typical servers |
@@ -1959,6 +2240,26 @@ and `faults` (a timer sample, 1 page fault in 100) were not measured.
 
 On a large code base `calls` can reach bpftrace's map limit: raise it, e.g.
 `sudo BPFTRACE_MAX_MAP_KEYS=65536 ./ltrace calls 10`.
+
+## Limits
+
+What ltrace 0.4.0 does not do, and the way round each:
+
+- **Map keys.** bpftrace holds 4096 keys a map by default; `conns`, `clients` and `ipc` set 65536.
+  `ipc` keeps 2 keys a link in its per-link byte map (tx and rx), so about 32000 links a run;
+  `clients` one key a row (handle, link, kind), about 65000 rows; `conns` one a peer row. Past the
+  limit, updates to new keys are dropped: a row can be missing or show partial counts. For more:
+  `sudo BPFTRACE_MAX_MAP_KEYS=262144 ./ltrace PID ipc 60`.
+- **5 s counts.** A periodic line reads its counters, then zeroes them; an event between the two is
+  in neither line. The tables at stop count it.
+- **Probe names a run checks.** Before attaching, a run refuses a program that names an `l:` probe
+  the L lacks, matched as bpftrace 0.27.1 matches (`*` takes each piece's first match: `eval__*t`
+  matches nothing). In your own FILE.bt a quoted name (`l:"eval__start"`) reads as absent and is
+  refused: write it unquoted. A name with a `-` tail or a spec without the `l` provider is not
+  checked; bpftrace itself refuses those.
+- **Block markers.** Wherever `L_SCHED`, `L_WALK` or `L_CONN?` ends a line of your own FILE.bt,
+  ltrace pastes its block there, inside a comment too: do not use those words.
+- **Handles.** A link is keyed by its handle and its number on that handle; any fd number works.
 
 ## Troubleshooting
 

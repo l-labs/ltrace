@@ -42,14 +42,47 @@ use super::*; use Cmd::*;                                                       
   add(b"ll", b"x"); add(b"l", b"error"); add(b"l", b"eval__start");             // foreign + two valid l notes
   b.extend([8,0,0,0,40,0,0,0,3,0,0,0,b's',b't']); walk_notes(&b, &mut gt);      // truncated note + walk
   assert_eq!(gt, ["error", "eval__start"].map(str::to_owned).into()); }         // foreign + truncated dropped
- #[test] fn family_filter_accepts_nineteen_public_probes_and_gates_abi() {      // FAM public filter + abi
-  let p: BTreeSet<String> = concat!("eval__start eval__done function__entry ",  // eval + function
-   "function__return load__start load__done read__start read__done ",           // function + load + read
-   "decode__start decode__done task__start task__done lock__wait__start ",      // decode + task + lock
-   "lock__wait__done heap__grow error mark bang__start bang__done").split(' ')  // lock, heap, error, mark,
-   .map(str::to_owned).collect(); assert!(p.len() == 19 && abi(&p).is_ok()      // bang: all 19, the new set
-   && p.iter().all(|s| is_pub(s)) && !is_pub("wt_rng_slice")                    // passes the gate, internal
-   && abi(&[].into()) == Err(NEED.into())); }                                   // hidden, an old L refused
+ #[test] fn family_filter_accepts_21_public_probes_and_gates_format() {         // FAM filter + format gate
+  let p = ps21(); let g = |s: &P| lack(":l:bang__start", s);                    // the format gate run uses:
+  let v2: P = ["eval__start", "bang__start_v2"].map(str::to_owned).into();      // exact, so a _v2 is refused
+  assert!(p.len() == 21 && g(&p).is_none() && p.iter().all(|s| is_pub(s))       // new set passes the gate,
+   && !is_pub("wt_rng_slice") && g(&v2).is_some()                               // internal hidden, a _v2 and
+   && g(&[].into()).as_deref() == Some("bang__start")); }                       // an old L out, as in 0.3.1
+ fn ps21() -> P { concat!("eval__start eval__done function__entry ",            // the 21 public probes
+  "function__return load__start load__done read__start read__done ",            // function + load + read
+  "decode__start decode__done task__start task__done lock__wait__start ",       // decode + task + lock
+  "lock__wait__done heap__grow error mark bang__start bang__done ",             // lock, heap, error, mark,
+  "conn__open conn__close").split(' ').map(str::to_owned).collect() }           // bang, conn
+ #[test] fn lack_names_exact_globs_and_skips_comments_and_strings() {           // lack, cases 1a-1c
+  let p = ps21(); let n = |g: &str| lack(g, &p);                                // on the 21-probe set:
+  let x: P = ["eval__start", "conn__open_v2"].map(str::to_owned).into();        // exact names: no prefix and
+  assert!(lack("u:l:eval__sta {", &x).as_deref() == Some("eval__sta")           // no longer name stands in
+   && lack("u:l:conn__open {", &x).as_deref() == Some("conn__open"));           // for the one asked for
+  assert!(n("// u:l:no\n/* u:l:no */ BEGIN { printf(\"u:l:x \\\" u:l:y\"); }")  // names in comments and in
+   .is_none() && n("/*/ u:l:no */ u:l:yes {").as_deref() == Some("yes")         // strings (escapes too) skip;
+   && n("// c\nu:l:nope {").as_deref() == Some("nope"));                        // code after a comment counts
+  assert!(n("u:l:*missing").as_deref() == Some("*missing") && n(                // a glob must match a probe:
+   "u:l:eval__*missing").as_deref() == Some("eval__*missing") && n(             // *missing, eval__*missing
+   "u:l:eval__* u:l:* u:l:*__done u:l:conn__*e").is_none());                    // fail; real globs pass;
+  let w = format!("u:l:{}missing", "*".repeat(40));                             // bpftrace's matcher: no
+  let t = std::time::Instant::now(); assert!(n(&w).is_some()                    // backtracking (eval__*t
+   && n("u:l:eval__*t").as_deref() == Some("eval__*t")                          // misses eval__start), and
+   && t.elapsed().as_millis() < 100); }                                         // linear in the pattern
+ #[test] fn a_block_pastes_only_where_its_probes_are_and_a_recipe_refuses() {   // inc + lack: L_CONN?
+  let all: P = ["eval__start", "eval__done", "conn__open", "conn__close"]       // an L with the conn probes
+   .map(str::to_owned).into(); let old: P =                                     // and one without them
+   all.iter().filter(|s| !s.starts_with("conn")).cloned().collect();            // (0.3.1's L)
+  let (cl, cn) = (rec("clients").unwrap().3, rec("conns").unwrap().3);          // clients pastes conn.inc
+  let (nw, od) = (inc(cl, &all), inc(cl, &old)); assert!(cl.contains("L_CONN")  // on the new L, nothing on
+   && nw.contains("l:conn__close") && !od.contains("l:conn__")                  // the old: no token left
+   && !nw.contains("L_CONN?\n") && !od.contains("L_CONN?\n"));                  // either way
+  assert!(lack(cn, &all).is_none() && lack(cn, &old).as_deref()                 // conns: refused on the old
+   == Some("conn__open") && lack(&inc(cl, &old), &old).is_none()); }            // L, naming its probe
+ #[test] fn a_mandatory_block_is_pasted_and_refuses_without_its_probe() {       // case 2: tsa, off need
+  let p: P = ps21().into_iter().filter(|s| s != "lock__wait__done").collect();  // sched.inc: on an L without
+  for r in ["tsa", "off"] { let b = inc(rec(r).unwrap().3, &p);                 // lock__wait__done the block
+   assert!(b.contains("lock__wait__done") && lack(&b, &p).as_deref()            // stays (no half program) and
+    == Some("lock__wait__done"), "{r}"); } }                                    // the run refuses, naming it
  #[test] fn recipe_table_is_unique_with_headers_and_fits_sixty_chars() {        // REC + pin invariants
   let mut ns = BTreeSet::new(); assert!(pin("sha256").len() == 64               // unique set + hex sha256 pin
    && pin("version").starts_with('v') && pin("url").starts_with("https://"));   // version + url pin keys
@@ -61,8 +94,10 @@ use super::*; use Cmd::*;                                                       
    hs.extend(GRP.iter().filter(|g| l == format!(" {}", g.1)).map(|g| g.0)); }   // printed once, above the
   assert!(rec("workload").is_some() && hs == ["top", "errors", "tsa"]); }       // row it names; stem alias
  #[test] fn recipes_print_64_bits_and_samplers_skip_usdt_and_native_stacks() {  // the publish lints, in code:
-  for &(n, _, _, bd) in REC { let b = bd.replace("L_SCHED\n", SCHED)            // each recipe as it runs
-   .replace("L_WALK\n", WALK); assert!(!b.contains("ustack") && !b              // no user native stack (a
+  let ps = ps21();                                                              // every block pasted
+  for &(n, _, _, bd) in REC { let b = inc(bd, &ps);                             // each recipe as it runs
+   assert!(!b.lines().any(|l| l.trim().starts_with("L_")), "{n}");              // (no block token is left)
+   assert!(!b.contains("ustack") && !b                                          // no user native stack (a
    .split('%').skip(1).any(|t| t.trim_start_matches(|c: char| c == '-'          // packed L: raw addresses);
    || c.is_ascii_digit()).starts_with(['d', 'i', 'u'])), "{n}");                // no 32-bit %d/%i/%u
    assert!(!smp(&b) || !b.contains("usdt:") && b.contains("L_PID"), "{n}"); }   // a sampler: no -p, no USDT

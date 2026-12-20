@@ -1,4 +1,4 @@
-# ltrace examples: ten real captures, every recipe
+# ltrace examples: eleven real captures, every recipe
 
 Every file here was captured on a live L process. Nothing is illustrative. Each directory holds the
 workload (`*.q`), `cmd.txt` (the exact commands, with the real pids), `out.txt` (the raw ltrace output of
@@ -17,10 +17,12 @@ tells the story), and for the flame-graph recipes the raw capture plus `*.svg` a
 | 08 | Eight threads do not give 8x | `pool`, `locks` | pool busy 18.5% and skew 5.3x (one slot busy 7.64 of 7.65 s); new symbols in `peach`: 6634 `sym` lock waits a second, 2.78 s waited in 8 s | pool.q locks.q out.txt |
 | 09 | A mapped column keeps faulting | `faults` + `svg` + `fold` | page cache warm: 4120 faults/s, 0 major (not a disk problem); cache dropped: major faults appear and are named, `{sum get x}` on main | work.q cold.q out.txt faults*.raw faults*.svg faults*.folded |
 | 10 | A publisher stalls on a slow subscriber | `ipc` | 61 of 122 sends on fd 4 hit a full buffer (`@eagain[4, tx]`), with 0 EOF and 0 errors, so the link stays healthy | cons.q pub.q out.txt |
+| 11 | Who connects, over what, and who ends each link | `conns`, `clients`, `ipc` | a `kill -9`'d client reads `died h6 lived 2495710 us`, the server's own `hclose` reads `hclose`, eight one-shots live 25 to 61 us; `clients` and `ipc` give each link its own row and peer, also when a link reuses a handle, closes itself, follows an HTTP request or opened before the attach; an L without the probes refuses `conns` | srv.q d.q p.q k.q v.q b.q a.q a2.q bq.q q2.q out.txt |
 
 Every recipe in ltrace 0.3.1 is covered: top, evals, clients, calls, bangs, errors, heap, files,
 decodes, pool, locks, ipc, faults, tsa, cpu (+ `ltrace svg`, `ltrace fold`), off (+ svg, fold). Faults
-also has svg and fold.
+also has svg and fold. Case 11 covers 0.4.0's `conns` and the link columns it gives `clients` and
+`ipc`.
 
 ## How it was produced
 
@@ -40,4 +42,9 @@ also has svg and fold.
   listener was left on 8300-8399.
 - **Shared box**: another workload ran on the same cpus 0-7 during the captures. The
   numbers are good for showing the shape of each problem. They are not benchmark timings.
+- **Case 11** was captured later, 2026-12-14, with ltrace v0.4.0 built from source, an L development
+  build that carries the conn probes (no release has them yet) and, for the refusal, a development
+  build of the release line without them: parts 1, 4 and 7 on another Linux test host (AMD EPYC
+  9454, 48 cores, cpus 16-23, 07:02-07:06 UTC), the rest on the host above (cpus 0-7, 07:26-07:31
+  UTC). Listeners on 8330-8349, each killed after its part. `cmd.txt` has the commands.
 - Each case directory's `NOTE.md` says what the capture shows and which line tells the story.

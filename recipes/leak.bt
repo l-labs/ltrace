@@ -1,0 +1,33 @@
+// ASKS: Which large mappings did L take and not give back, from where?
+// READ: OUT line per block held at stop: KB, age, tid, C site, q stack
+// COST: Low: heap__grow is rare (else a uprobe per mmap/munmap/mremap)
+// leak.bt - L's own large private mappings still held at stop (USE: memory).
+// L takes a large block (1 MiB and up) from the system with mmap, and a
+// chunk for small blocks the same way; it gives one back with munmap (a
+// regrow moves it with mremap). This pairs them by address: a block L mapped
+// during the trace and never unmapped is printed at stop, or when the traced
+// process exits. Only L's own calls count: the mmap's return address must lie
+// in L's image (the binary, libl.so or libembedl.so; ltrace fills in its
+// span), so a host program's own mappings never show; L's mappings made
+// through another library (malloc's) are not seen. The C site is that
+// return address as an offset into the image (addr2line -fe on the
+// unstripped twin names it). The q stack is the thread's q frames ("[no
+// frame root]" in libl, which runs no q). On an L whose image carries
+// heap__grow, that probe feeds @out instead of the libc uprobes: a large
+// block's growth by its addr, its return (bytes < 0) by the same addr, the
+// q stack its qstack ("client" in libl), the C site +0x0. Held is not leaked: a block L caches for reuse is held too, so
+// read the list after the work that should have returned everything (the
+// client's l_stop, a .Q.gc[]) and look for blocks a second round adds.
+// Tune: the 1048576 floor below.  Run: sudo ./ltrace [PID] leak [SECONDS]
+config = { print_maps_on_exit = false; }
+BEGIN { printf("leak: C sites are offsets into L_BIN\n"); }
+L_LEAK?
+END
+{
+  printf("\n== Held at stop: L's large mappings taken during the trace and not returned\n");
+  $n = (uint64)0; $k = (uint64)0;
+  for ($kv : @out) { $o = $kv.1; $n += 1; $k += $o.0 / 1024;
+    printf("OUT  %8ld KB  age %6ld ms  tid %ld  +0x%lx  in %s;%s;%s\n", (int64)($o.0 / 1024),
+           (int64)((nsecs - $o.2) / 1000000), (int64)$o.3, (int64)$o.1, $o.4, $o.5, $o.6); }
+  printf("held %ld blocks, %ld KB\n", (int64)$n, (int64)$k);
+}
