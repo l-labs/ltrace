@@ -28,16 +28,16 @@ lacks it.
 **A client or an embedding host** (a program linking `libl.so` or `libembedl.so`, not the L binary)
 is an L too: ltrace finds the library in the process's maps and traces that. `leak`, `heap` and
 your own scripts on the `sdk__*` and `heap__grow` probes work against a `libl` client (`heap`
-without its eval column: a client runs no q); every other recipe reads the engine's probes
-(`eval__*`, the q frames), which `libl` does not carry, and is refused before attaching, naming the
-probe. A host linking `libembedl` carries the engine's probes, so the
-recipes run there too.
+without its eval column: a client runs no q), and so do `cpu` and `ipc`. The recipes that read the
+engine's probes (`eval__*`, `lock__*`), which `libl` does not carry, are refused before attaching,
+naming the probe. A host linking `libembedl` carries the engine's probes, so the recipes run there
+too. `faults` runs in neither ([Troubleshooting](#troubleshooting)).
 
 ## Install
 
 ```sh
-curl -fsSLo ltrace https://github.com/l-labs/ltrace/releases/download/v0.4.0/ltrace-x86_64
-echo "98851d2f12e9f0402773e2a08cc2acee829fca981cc41f447bad0744e9e9901a  ltrace" | sha256sum -c
+curl -fsSLo ltrace https://github.com/l-labs/ltrace/releases/download/v0.4.1/ltrace-x86_64
+echo "24ed7039f3ab34972f3c094176f7db64f20b1dc27a3224e3632876aaf0a738c0  ltrace" | sha256sum -c
 chmod +x ltrace
 sudo ./ltrace setup           # check the host; install bpftrace 0.27.1 if none works
 sudo ./ltrace evals 10        # queries over 50 ms for 10 s, then latency by kind, counts by handle
@@ -191,7 +191,8 @@ Words the recipes use:
 - A **lane** is one element of a column.
 - **Lock names**: `sym` symbol table, `mx` mapped-column arena, `mc` file-map cache, `sd` a
   database's symbol files, `et` enum tables, `mg` large-block cache, `fcw` working directory,
-  `fkp` file-path table, `frp` path-prefix memo, `x4pc` compression plan cache.
+  `fkp` file-path table, `frp` path-prefix memo, `x4pc` compression plan cache, `sh`
+  small blocks that other threads freed.
 
 The file stems (`eval_latency`, `workload`, `function_time`) work as recipe names too.
 
@@ -895,7 +896,8 @@ argument is always 0, and it never fires on a return), so `leak` stops at its fi
 one's the constant `-8@$0`. Captured on a Zen 5 host against a C client of
 `libl` that makes 30 requests for `enlist 131072?100` (a 1 MiB reply) over one link, then stops
 and exits; first on the parent of the client-block fix, then with it (`BUILD` stands for the
-build directory):
+build directory; captured with 0.4.0, and 0.4.1 names the image as mapped,
+`/proc/PID/map_files/START-END`, where these show its path):
 
 ```sh
 sudo ./ltrace 188053 leak       # the client's PID; the run ends when it exits
@@ -950,17 +952,18 @@ What it counts, and what it can miss:
 - A block given back in pieces is followed only by its head and by a trim of its tail right after
   it was taken. A tail trimmed later (as `mos_dd` trims the MOS reservation) shows its full size
   as held.
-- One L image is traced: the L binary, else the first `libl.so*` or `libembedl.so*` mapped that
-  carries L's probes. A second L image in the same process is not seen.
+- One L image is traced: the L binary, else the first `libl.so*` or `libembedl.so*` in
+  `/proc/PID/maps` that carries L's probes, opened as mapped (since 0.4.1: also a file deleted or
+  replaced under its host). A second L image in the same process is not seen.
 - The image's address range is found in `/proc/PID/maps` by the file's inode and the path maps
   shows, not by the device: under overlayfs, maps can name a different device than `stat`. When no
   range is found, `leak` refuses with `IMAGE: no range in its maps` rather than run, because an
-  empty range would read as `held 0 blocks`. That happens when the library was replaced on disk
-  while the process ran (maps says `(deleted)`). Checked on a Zen 4 host (kernel 6.8) against a C client
-  of `libl` before the block-cache fix: with the library under an overlayfs mount in its own
-  mount namespace (`unshare -m`), maps and `stat` agreed (`00:a7b`), and both the old and new
-  match found the two held 1024 KB blocks. With the library replaced on disk under the running
-  client, the old device and inode match printed `held 0 blocks, 0 KB`, and this one refuses.
+  empty range would read as `held 0 blocks`. A library replaced on disk while the process ran (maps
+  says `(deleted)`) is found since 0.4.1; 0.4.0 refused it so. Checked on a Zen 4 host (kernel 6.8)
+  against a C client of `libl` before the block-cache fix: with the library under an overlayfs mount
+  in its own mount namespace (`unshare -m`), maps and `stat` agreed (`00:a7b`), and both the old and
+  new match found the two held 1024 KB blocks. With the library replaced on disk under the running
+  client, the old device and inode match printed `held 0 blocks, 0 KB`, and 0.4.0 refused.
 
 **Next.** A site in `m1_slow` held after a client's `l_stop`: that is L's block cache, and the fix
 above. A site that grows per round in an L: `heap` for the q stack that grew it, then the q code.
@@ -1877,9 +1880,9 @@ Recipes and your own scripts need `bang__start`: without it every recipe refuses
 ltrace needs an L build with the new probe format`. A count below 19 alone does not mean the build
 is incompatible. A recipe that names a probe this L lacks (`conns` on an L without `conn__open`) is
 refused before attaching: `conns needs an L build with the conn__open probe`. Common errors:
-`process PID has no L probes` (no `l:eval__start`: check the PID),
-`no process PID`, `cannot read /proc/PID/exe` (check that the process exists and is visible),
-`no running L found`, `several L processes; give a PID:` (each PID with its command line), and
+`PID: not an L` (neither the program nor a `libl` or `libembedl` it maps carries L's probes: check
+the PID), `cannot read /proc/PID/exe` (check that the process exists and is visible),
+`no running L found`, `several L; give a PID:` (each PID with its command line), and
 `needs root`.
 
 **Next.** `sudo ./ltrace setup --check` checks the host without installing anything; then the
@@ -1914,7 +1917,7 @@ PASS bpftrace: v0.27.1 (pinned)
 PASS bpf: loads and runs
 PASS tools: all found
 PASS cache: /var/cache/ltrace mode 755
-WARN L: several L processes; give a PID:
+WARN L: several L; give a PID:
   ...
 PASS sched: BTF, schedstat, kprobe
 ready: 8/9 passed, 1 warn, 0 failing
@@ -1937,7 +1940,7 @@ not consult the verdict, so some may still run, depending on which check failed.
   - `bpf: loads and runs`: the tracer loaded and ran a small program for 3 s. It attaches no
     uprobe; the first recipe proves that.
   - `cache: /var/cache/ltrace mode 755`: root-owned and not group- or world-writable.
-- **`WARN L: several L processes; give a PID:`**, then one indented `PID  command line` row per L;
+- **`WARN L: several L; give a PID:`**, then one indented `PID  command line` row per L;
   the seven rows are left out here. With one L the row reads
   `PASS L: pid <PID>, 21 public probes: probe format ok` (19 on an L without the conn probes). It also warns when no L is found,
   `none visible without root`, or on an older probe format.
@@ -2243,7 +2246,7 @@ On a large code base `calls` can reach bpftrace's map limit: raise it, e.g.
 
 ## Limits
 
-What ltrace 0.4.0 does not do, and the way round each:
+What ltrace 0.4.1 does not do, and the way round each:
 
 - **Map keys.** bpftrace holds 4096 keys a map by default; `conns`, `clients` and `ipc` set 65536.
   `ipc` keeps 2 keys a link in its per-link byte map (tx and rx), so about 32000 links a run;
@@ -2263,16 +2266,20 @@ What ltrace 0.4.0 does not do, and the way round each:
 
 ## Troubleshooting
 
-- **`several L processes; give a PID`**: every running process with L's probes counts, any build.
+- **`several L; give a PID`**: every running process with L's probes counts, any build.
   Pass the PID from `.z.i` first: L prints its own.
 - **`no running L found: start one, or give its PID (.z.i)`**: none is visible. In a container,
   run with `--pid=host`.
-- **`no process 4000000`**, **`process 1 has no L probes`**: the PID is gone, or is not an L.
+- **`cannot read /proc/4000000/exe`**, **`1: not an L`**: the PID is gone, or is not an L. A program
+  is an L once it has loaded `libl` or `libembedl`: attach after that.
 - **`this ltrace needs an L build with the new probe format`**: that L predates the probes this
   release reads.
-- **q frames read `[no frame root]`**: this L exports no `l_frames`; `cpu`, `off` and `faults`
-  still count, by thread and kernel stack. `[bad frame]` marks a sample whose frames changed
-  while they were read.
+- **q frames read `[no frame root]`**: this L exports no `l_frames`; `cpu` and `off` still
+  count, by thread and kernel stack. `[bad frame]` marks a sample whose frames changed while they
+  were read.
+- **`faults` ends with `The produced ELF is not a valid BPF object`**: the process has only loaded
+  `libl` or `libembedl`, which export no `l_frames`. With bpftrace 0.27.1 `faults` does not run
+  there; `heap` and `cpu` do.
 - **`WARN sched`**: the kernel has no BTF, no scheduler statistics (`CONFIG_SCHED_INFO`) or no
   `finish_task_switch` to probe; `tsa` and `off` cannot run, every other recipe can.
 - **A script's `cpu` sees only the main thread**: it gave `-p` to a `profile:` probe. Drop it and

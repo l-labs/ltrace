@@ -133,12 +133,12 @@ fn elf_probes(f: &File) -> P { let mut out = BTreeSet::new();                   
  for s in secs(f).map(|x| x.1).unwrap_or_default().chunks_exact(64) { if r32(   // each SHT_NOTE (7)
   s, 4) == 7 { walk_notes(&sec(f, s), &mut out); } } out }                      // section
 fn span(x: &str, p: u32) -> Option<(u64, u64)> { let (i, k) = (fs::metadata(x)  // [lo, hi): image x's maps in L p,
- .ok()?.ino(), fs::read_link(x).ok()); rd(&format!("/proc/{p}/maps"))?.lines()  // by inode and the path maps names
- .filter_map(|l| { let w: Vec<_> = l.split_whitespace().collect(); let (h, f) = // (x under /proc/PID/root, or the
-  (|s| u64::from_str_radix(s, 16), *w.get(5).unwrap_or(&"")); let (a, b) = w    // exe link's target), never the
-  .first()?.split_once('-')?; (w.get(4)?.parse() == Ok(i) && (x.ends_with(f) || // device: overlayfs's maps can name
-  k.as_deref() == Some(Path::new(f)))).then(|| Some((h(a).ok()?, h(b).ok()?)))? // another one than stat; a return
-  }).reduce(|a, b| (a.0, b.1)) }                                                // address inside is L's (L_LO, L_HI)
+ .ok()?.ino(), fs::read_link(x).map(|k| k.display().to_string())); rd(&format!( // by inode and the path maps names
+ "/proc/{p}/maps"))?.lines().filter_map(|l| { let w: Vec<_> = l                 // (x under /proc/PID/root; or x is
+  .split_whitespace().collect(); let h = |s| u64::from_str_radix(s, 16); let    // a link, the exe or a map_files
+  (a, b) = w.first()?.split_once('-')?; (w.get(4)?.parse() == Ok(i) && (x       // handle, whose text ends the line,
+  .ends_with(*w.last()?) || k.iter().any(|k| l.ends_with(k)))).then(|| Some((   // " (deleted)" too), never the
+  h(a).ok()?, h(b).ok()?)))? }).reduce(|a, b| (a.0, b.1)) }                     // device: overlayfs's can differ
 fn fr(x: &str, p: u32) -> Option<u64> { let f = File::open(x).ok()?; let (eh,   // l_frames' address in image x of
  sh) = secs(&f)?; let hs = sh.chunks_exact(64); let ds = hs.clone().find(|s|    // L p, for the walk: no uaddr(),
   r32(s, 4) == 11)?; let (sy, st) = (sec(&f, ds), sec(&f, hs.clone().nth(r32(   // a sampler has no USDT; .dynsym
@@ -148,21 +148,21 @@ fn fr(x: &str, p: u32) -> Option<u64> { let f = File::open(x).ok()?; let (eh,   
 fn img(p: u32) -> Res<(String, P)> { let d = format!("/proc/{p}"); let x =      // L p's image, its probes: the exe
  format!("{d}/exe"); let ps = elf_probes(&er(File::open(&x), &format!(          // when it carries eval__start (an
   "cannot read {x}"))?); if ps.contains("eval__start") { return Ok((x, ps)); }  // L, or a program linking it in);
- rd(&format!("{d}/maps")).unwrap_or_default().lines().filter_map(|l| l          // else the first libl.so* or
-  .split_whitespace().nth(5)).filter(|f| f.rsplit('/').next().is_some_and(|b|   // libembedl.so* it maps WITH L's
-  b.starts_with("libl.so") || b.starts_with("libembedl.so"))).find_map(|f| {    // probes (a client, an embedding
-  let y = format!("{d}/root{f}"); let ps = elf_probes(&File::open(&y).ok()?);   // host; lex's libl has none),
-  (!ps.is_empty()).then_some((y, ps)) }).ok_or(format!("{p}: not an L")) }      // through its root (a container)
+ rd(&format!("{d}/maps")).unwrap_or_default().lines().find_map(|l| { let mut w  // else the first libl.so* or
+  = l.split_whitespace(); let (r, f) = (w.next()?, w.nth(4)?); f.rsplit(['/',   // libembedl.so* it maps WITH L's
+  ':']).next().filter(|b| b.starts_with("libl.so") || b.starts_with(            // probes (a client, an embedding
+  "libembedl.so"))?; [format!("{d}/map_files/{r}"), format!("{d}/root{f}")]     // host; lex's libl has none), by
+  .into_iter().find_map(|y| { let q = elf_probes(&File::open(&y).ok()?);        // the mapped inode (map_files: a
+  (!q.is_empty()).then_some((y, q)) }) }).ok_or(format!("{p}: not an L")) }     // deleted or replaced file's too)
 fn pick_l(pd: Option<u32>) -> Res<(u32, String, P)> { let me = std::process     // explicit PID or auto-find: that
  ::id(); let ht: Vec<u32> = match pd { Some(p) => vec![p], None => er(fs::      // one; else skip self and keep
   read_dir("/proc"), "cannot read /proc")?.flatten().filter_map(|e| e           // the numeric /proc entries that
   .file_name().to_str()?.parse().ok()).filter(|&p| p != me && img(p).is_ok())   // are L (img; none: kthreads,
   .collect() }; match &ht[..] { [p] => img(*p).map(|(x, ps)| (*p, x, ps)),      // zombies); unique: its probes;
-  [] => Err(concat!("no running L found: start one, or give its PID (.z.i)")    // none; several: list each PID
-  .into()), many => Err(many.iter().map(|p| format!("\n  {p}  {}", String::     // with its cmdline, NULs as
-  from_utf8_lossy(&fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default())  // spaces; attach to none (/proc
-  .replace('\0', " ").trim())).fold("several L; give a PID:".into(), |a:        // lists PIDs in order)
-  String, l| a + &l)) } }                                                       // 
+  [] => Err("no running L found: start one, or give its PID (.z.i)".into()), m  // none; several: list each PID
+  => Err(format!("several L; give a PID:{}", m.iter().map(|p| format!(          // with its cmdline, NULs as
+ "\n  {p}  {}", String::from_utf8_lossy(&fs::read(format!("/proc/{p}/cmdline")) // spaces; attach to none (/proc
+  .unwrap_or_default()).replace('\0', " ").trim())).collect::<String>())) } }   // lists PIDs in order)
 fn on_path(bin: &str) -> Option<PathBuf> {                                      // locate executable on PATH
  std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(bin)).find(   // search each PATH entry
   |p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)) }    // executable regular file

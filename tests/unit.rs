@@ -98,7 +98,7 @@ use super::*; use Cmd::*;                                                       
   for &(n, _, _, bd) in REC { let b = inc(bd, &ps);                             // each recipe as it runs
    assert!(!b.lines().any(|l| l.trim().starts_with("L_")), "{n}");              // (no block token is left)
    assert!(!b.contains("ustack") && !b                                          // no user native stack (a
-   .split('%').skip(1).any(|t| t.trim_start_matches(|c: char| c == '-'          // packed L: raw addresses);
+   .split('%').skip(1).any(|t| t.trim_start_matches(|c: char| c == '-'          // no symbols: raw addresses);
    || c.is_ascii_digit()).starts_with(['d', 'i', 'u'])), "{n}");                // no 32-bit %d/%i/%u
    assert!(!smp(&b) || !b.contains("usdt:") && b.contains("L_PID"), "{n}"); }   // a sampler: no -p, no USDT
   assert!(["cpu", "faults"].iter().all(|n| smp(rec(n).unwrap().3))              // (it would arm every L of
