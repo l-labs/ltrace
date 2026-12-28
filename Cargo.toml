@@ -2,7 +2,7 @@
 
 [package]
 name = "ltrace"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 rust-version = "1.97.1"
 publish = false
@@ -11,7 +11,7 @@ autotests = false          # tests/unit.rs is a module of src/main.rs, not a cra
 [dependencies]
 
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"       # one block is allowed: signal and kill of libc, in src/support.rs
 
 [profile.release]
 opt-level = 3

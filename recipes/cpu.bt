@@ -14,7 +14,7 @@
 // and the samples; at stop the samples per thread, then the folded section.
 // Tune: profile:hz:99.  Run: sudo ./ltrace [PID] cpu 10 | ./ltrace svg > cpu.svg
 config = { print_maps_on_exit = false; max_map_keys = 4096; max_strlen = 64; on_stack_limit = 16; }
-BEGIN { @m = count(); @p = count(); @k = count(); @all = count(); zero(@m); zero(@p); zero(@k); zero(@all); }
+BEGIN { @fz = ""; @m = count(); @p = count(); @k = count(); @all = count(); zero(@m); zero(@p); zero(@k); zero(@all); }
 profile:hz:99
 /pid == L_PID/
 {

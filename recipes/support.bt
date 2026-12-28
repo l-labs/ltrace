@@ -1,0 +1,134 @@
+// ASKS: What does L do, in which query, and what does it wait for?
+// READ: Tagged records for ltrace, not for people: ./ltrace support.
+// COST: Low-moderate: an event per eval, error, decode, chunk, read, lock.
+// support.bt - the program behind `ltrace support`. It prints records: a
+// start byte, a tag, fields each behind a field byte, an end byte. src/support.rs
+// makes the tables. Texts are L's own: query, function, path, peer.
+// Each block opens with the probes it needs: ltrace leaves out a block whose
+// probes this L lacks, and says so. Every event counts in @n: S gives the count
+// each second (ltrace stops the run past its limit); T, the time and the count,
+// is the last record, so a run without it was cut off. No exit() here: ltrace
+// ends the run from outside.
+// N gives the keys in a map before its rows: a full map takes no new key
+// without a word, and rows can get lost; the file says so.
+// L_WHY: a block for each decode reason that this L has (recipes/why.inc):
+// the last one on a thread before a decode is why it happened. L_CPU is the
+// thread's CPU time, or 0 where the kernel has no BTF.
+config = { print_maps_on_exit = false; max_strlen = 1024; max_map_keys = 4096; on_stack_limit = 16; }
+//#
+BEGIN { @n = count(); zero(@n); @ed[0] = 0; @e[0, 0] = ((uint64)0, str("", 128)); @pn = 0; printf("\x1eB\x1f%ld\x1d\n", 1); }
+//# eval__start eval__done
+usdt:L_BIN:l:eval__start
+{
+  $d = @ed[tid] + 1; @ed[tid] = $d; @e[tid, $d] = ((uint64)L_CPU, str(arg0, 128));
+  $m = (int64)arg4; $c = (int64)0;   // arg4: the message, an L text if type 10; L frees it before the done, so read it now
+  if (arg2 < 4 && $m > 4096 && ($m >> 58) == 0 && *(int16*)uptr($m - 28) == 10 && (*(uint8*)uptr($m - 25) & 128) == 0) { $c = *(int64*)uptr($m - 24); }
+  if ($c > 127) { @lt[tid, $d] = (str(uptr($m), $c > 1022 ? 1023 : $c + 1), $c); }   // past what L cuts: a long one
+}
+usdt:L_BIN:l:eval__done
+{
+  @n = count(); $d = @ed[tid]; $cp = (uint64)0;
+  if ($d > 0) {
+    $o = @e[tid, $d]; $cp = ((uint64)L_CPU - $o.0) / 1000; @ed[tid] = $d - 1;
+    delete(@e, (tid, $d));
+  }
+  if (arg1 > 0) {   // 0: began before the attach
+    $t = str(arg0, 128); $h = str(arg4, 64); $k = (int64)arg3; $u = (uint64)arg1 / 1000;
+    @es[$k] = sum((uint64)arg1); @ex[$k] = max((uint64)arg1);
+    @qn[$t, $h, $k] = count(); @qs[$t, $h, $k] = sum((uint64)arg1); @qm[$t, $h, $k] = max((uint64)arg1);
+    @hn[(int64)arg2, $k] = count(); @hs[(int64)arg2, $k] = sum((uint64)arg1);
+    if ($u >= 5000 && @pn < 5000) {   // a slow call, with its time and the whole text: a message is an L text, type 10
+      @pn = @pn + 1;
+      if (has_key(@lt, (tid, $d))) { $l = @lt[tid, $d]; printf("\x1eF\x1f%s\x1f%ld\x1f%ld\x1f%ld\x1f%s\x1f%s\x1f%ld\x1f%ld\x1d\n", strftime("%H:%M:%S", nsecs), $u, $k, arg2, $h, $l.0, $l.1, $cp); }
+      else { printf("\x1eF\x1f%s\x1f%ld\x1f%ld\x1f%ld\x1f%s\x1f%s\x1f%ld\x1f%ld\x1d\n", strftime("%H:%M:%S", nsecs), $u, $k, arg2, $h, $t, 0, $cp); }
+    }
+  }
+  delete(@lt, (tid, $d));
+}
+END
+{
+  for ($kv : @es) { printf("\x1eE\x1f%ld\x1f%ld\x1f%ld\x1d\n", $kv.0, (uint64)$kv.1, (uint64)@ex[$kv.0]); }
+  for ($kv : @hn) { printf("\x1eA\x1f%ld\x1f%ld\x1f%ld\x1f%ld\x1d\n", $kv.0.0, $kv.0.1, (uint64)$kv.1, (uint64)@hs[$kv.0]); }
+  printf("\x1eN\x1fQ\x1f%ld\x1d\n", (int64)len(@qn));
+  for ($kv : @qn) {
+    printf("\x1eQ\x1f%s\x1f%s\x1f%ld\x1f%ld\x1f%ld\x1f%ld\x1d\n", $kv.0.0, $kv.0.1, $kv.0.2, (uint64)$kv.1, (uint64)@qs[$kv.0], (uint64)@qm[$kv.0]);
+  }
+}
+//# error
+usdt:L_BIN:l:error
+{
+  @n = count(); $t = str(arg0, 256); $s = str(arg1, 256); $q = @e[tid, @ed[tid]].1;
+  if (!has_key(@re, ($t, $s, $q))) { printf("\x1eX\x1f%s\x1f%s\x1f%s\x1f%s\x1d\n", strftime("%H:%M:%S", nsecs), $t, $s, $q); }
+  @re[$t, $s, $q] = count();
+}
+END { printf("\x1eN\x1fR\x1f%ld\x1d\n", (int64)len(@re)); for ($kv : @re) { printf("\x1eR\x1f%s\x1f%s\x1f%s\x1f%ld\x1d\n", $kv.0.0, $kv.0.1, $kv.0.2, (uint64)$kv.1); } }
+//# heap__grow
+usdt:L_BIN:l:heap__grow
+{
+  @n = count(); $b = (int64)arg0; @ht = (int64)arg1; @hx = max((int64)arg1); $s = str(arg3, 256); $z = @ed[tid] > 0 ? 1 : 0;
+  if ($b < 0) { @hr = sum(-$b); } else { @hc[$s, $z] = count(); @hb[$s, $z] = sum($b); @hm[$s, $z] = max($b); }
+}
+END
+{
+  printf("\x1eM\x1f%ld\x1f%ld\x1f%ld\x1d\n", @ht, (int64)@hx, (int64)@hr);
+  printf("\x1eN\x1fG\x1f%ld\x1d\n", (int64)len(@hc));
+  for ($kv : @hc) { printf("\x1eG\x1f%s\x1f%ld\x1f%ld\x1f%ld\x1f%ld\x1d\n", $kv.0.0, $kv.0.1, (uint64)$kv.1, (int64)@hb[$kv.0], (int64)@hm[$kv.0]); }
+}
+//# decode__start decode__done
+L_WHY
+// $x holds four numbers: values << 16, type << 9, whole column 256, reason. It stands first
+// in the key: one this large that begins with text is cleared by memset, which no BPF program has.
+usdt:L_BIN:l:decode__start { @dy[tid] = (int64)arg4; }
+usdt:L_BIN:l:decode__done
+{
+  @n = count();
+  if (arg1 > 0) {   // 0: began before the attach
+    $c = str(arg0, 40); $q = @e[tid, @ed[tid]].1; $x = ((uint64)arg3 << 16) | (((uint64)@dy[tid] & 127) << 9) | (arg2 == arg3 ? 256 : 0) | ((uint64)@why[tid] & 255); @why[tid] = 0; $s = str(arg4, 256);
+    @dc[$x, $c, $s, $q] = count(); @dl[$x, $c, $s, $q] = sum((uint64)arg2);
+    @dn[$x, $c, $s, $q] = sum((uint64)arg1);
+  }
+}
+END
+{
+  printf("\x1eN\x1fD\x1f%ld\x1d\n", (int64)len(@dc));
+  for ($kv : @dc) {
+    printf("\x1eD\x1f%s\x1f%ld\x1f%s\x1f%s\x1f%ld\x1f%ld\x1f%ld\x1d\n", $kv.0.1, $kv.0.0, $kv.0.2, $kv.0.3, (uint64)$kv.1, (uint64)@dl[$kv.0], (uint64)@dn[$kv.0]);
+  }
+}
+//# read__done load__done
+usdt:L_BIN:l:read__done { @n = count(); $p = str(arg0, 256); $e = (int64)arg2; @fc[0, $p, $e] = count(); @fn[0, $p, $e] = sum((uint64)arg1); @fm[0, $p, $e] = max((uint64)arg1); }
+usdt:L_BIN:l:load__done { @n = count(); $p = str(arg0, 256); $e = (int64)arg2; @fc[1, $p, $e] = count(); @fn[1, $p, $e] = sum((uint64)arg1); @fm[1, $p, $e] = max((uint64)arg1); }
+END
+{
+  printf("\x1eN\x1fI\x1f%ld\x1d\n", (int64)len(@fc));
+  for ($kv : @fc) { printf("\x1eI\x1f%ld\x1f%s\x1f%ld\x1f%ld\x1f%ld\x1f%ld\x1d\n", $kv.0.0, $kv.0.1, $kv.0.2, (uint64)$kv.1, (uint64)@fn[$kv.0], (uint64)@fm[$kv.0]); }
+}
+//# task__done
+usdt:L_BIN:l:task__done { @n = count(); @pc[arg0] = count(); @ps[arg0] = sum((uint64)arg1); @pl[arg0] = sum((uint64)arg2); @pm[arg0] = max((uint64)arg1); }
+END { for ($kv : @pc) { printf("\x1eP\x1f%ld\x1f%ld\x1f%ld\x1f%ld\x1f%ld\x1d\n", $kv.0, (uint64)$kv.1, (uint64)@ps[$kv.0], (uint64)@pl[$kv.0], (uint64)@pm[$kv.0]); } }
+//# lock__wait__done
+usdt:L_BIN:l:lock__wait__done { @n = count(); $l = str(arg0, 16); $s = str(arg3, 256); $z = @ed[tid] > 0 ? 1 : 0; @lc[$l, $s, $z] = count(); @ln[$l, $s, $z] = sum((uint64)arg1); @lm[$l, $s, $z] = max((uint64)arg1); }
+END { for ($kv : @lc) { printf("\x1eL\x1f%s\x1f%s\x1f%ld\x1f%ld\x1f%ld\x1f%ld\x1d\n", $kv.0.0, $kv.0.1, $kv.0.2, (uint64)$kv.1, (uint64)@ln[$kv.0], (uint64)@lm[$kv.0]); } }
+//# conn__open conn__close
+BEGIN { @cn = 0; }
+usdt:L_BIN:l:conn__open
+{ @n = count(); @cn = @cn + 1; if (@cn < 4000) { printf("\x1eO\x1f%s\x1f%s\x1f%ld\x1f%ld\x1f%ld\x1f%s\x1d\n", strftime("%H:%M:%S", nsecs), str(arg0, 64), arg1, arg2, arg3, str(arg4, 64)); } }
+usdt:L_BIN:l:conn__close
+{ @n = count(); @cn = @cn + 1; if (@cn < 4000) { printf("\x1eC\x1f%s\x1f%s\x1f%ld\x1f%ld\x1f%ld\x1f%ld\x1d\n", strftime("%H:%M:%S", nsecs), str(arg0, 64), arg2, arg3, arg4, arg1 / 1000); } }
+END { printf("\x1eN\x1fO\x1f%ld\x1d\n", @cn); }
+//# sdk__call__start sdk__call__done
+usdt:L_BIN:l:sdk__call__start { @kt[tid, (int64)arg0] = nsecs; }
+usdt:L_BIN:l:sdk__call__done
+{
+  @n = count(); $k = (int64)arg0; $s = (int64)arg2; $t = has_key(@kt, (tid, $k)) ? nsecs - @kt[tid, $k] : 0; delete(@kt, (tid, $k));
+  @kc[$k, $s] = count(); @ks[$k, $s] = sum($t); @km[$k, $s] = max($t);
+}
+END { for ($kv : @kc) { printf("\x1eK\x1f%ld\x1f%ld\x1f%ld\x1f%ld\x1f%ld\x1d\n", $kv.0.0, $kv.0.1, (uint64)$kv.1, (uint64)@ks[$kv.0], (uint64)@km[$kv.0]); } }
+//# BTF
+tracepoint:sched:sched_process_exit
+/pid == L_PID && tid == L_PID/
+{ printf("\x1eZ\x1f%ld\x1d\n", (int64)curtask->signal->group_exit_code); }
+//#
+// S comes last: probes are attached in this order, a second or more in all
+interval:s:1 { printf("\x1eS\x1f%ld\x1d\n", (uint64)@n); }
+END { printf("\x1eT\x1f%ld\x1d\n", (uint64)@n); }

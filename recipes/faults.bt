@@ -14,7 +14,7 @@
 // majors/s of L; at stop the majors, then the folded section.
 // Tune: software:page-faults:100, interval:s:5.  Run: sudo ./ltrace faults 10
 config = { print_maps_on_exit = false; max_map_keys = 4096; max_strlen = 64; on_stack_limit = 16; }
-BEGIN { @f = count(); @m = count(); @ft = sum((int64)0); zero(@f); zero(@m); }
+BEGIN { @fz = ""; @f = count(); @m = count(); @ft = sum((int64)0); zero(@f); zero(@m); }
 software:page-faults:100
 /pid == L_PID/
 {

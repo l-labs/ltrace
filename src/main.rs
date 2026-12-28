@@ -1,6 +1,6 @@
 //! ltrace: watch a running L through its built-in USDT probes (Linux x86-64).
-//! Usage: sudo ./ltrace [PID] RECIPE [SEC] | list | setup | help | svg | fold
-use std::{collections::BTreeSet, ffi::{CStr, OsStr}, env::consts::{ARCH, OS},   // probes; NUL-ended names, argv;
+//! Usage: sudo ./ltrace [PID] RECIPE [SEC] | list | support | setup | help | svg | fold
+use std::{collections::BTreeSet, ffi::OsStr, env::consts::{ARCH, OS},           // probes; argv;
  process::{Command, ExitCode}, fs::{self, File, Permissions}, os::unix::{       // target; subcmds, exit status;
  fs::{FileExt, MetadataExt, PermissionsExt}, process::CommandExt}, path::{      // /proc, ELF; pread, ino/uid/mode;
  Path, PathBuf}}; type P = BTreeSet<String>; type O = Option<String>;           // exec; exe, tracer paths; aliases
@@ -50,7 +50,8 @@ fn inc(b: &str, q: &P) -> String { macro_rules! i { ($f:tt) => { include_str!(  
  "frames"))].iter().fold(b.to_string(), |b, &(k, v)| b.replace(k, v)) }         // conn's; tsa/off's, the walk last
 const NEED: S = "this ltrace needs an L build with the new probe format";       // format refusal, setup WARN
 #[derive(Debug, PartialEq)] enum Cmd { Help(O), Ver, Setup(bool, O), List(      // parsed CLI subcommand: check-only
- Option<u32>, bool), Run(Option<u32>, String, Option<u32>), Flame(bool, O) }    // + FILE; probes; PID, recipe or FILE.bt, SEC; svg?
+ Option<u32>, bool), Run(Option<u32>, String, Option<u32>), Flame(bool, O),     // recipe runs, flame graphs
+ Sup(Option<u32>, Option<u32>, bool), Dir(String) }                             // support: PID, SEC, with the CPU; a folder
 fn er<T, E: std::fmt::Display>(r: Result<T, E>, w: &str) -> Res<T> {            // add context to io errors
  r.map_err(|e| format!("{w}: {e}")) }                                           // uniform "who: err" text
 fn rd(p: &str) -> O { fs::read_to_string(p).ok() }                              // optional /proc or /boot read
@@ -70,6 +71,9 @@ fn help_all(w: &mut impl std::io::Write) { let _ = write!(w, concat!(           
   "ltrace: watch a running L live, via its built-in probes (Linux x86-64)",     // what it is, where; the run,
   ".\n  sudo ./ltrace [PID] RECIPE [SEC]   run a recipe below, or FILE.bt\n ",  // list and setup forms (with
   " sudo ./ltrace [PID] list [all]     the probes this L carries\n  sudo ",     // the pinned version), the
+  "./ltrace [PID] support [SEC] [nocpu]  one file with what a debugger ",       // support file, the
+  "needs\n  sudo ./ltrace support FOLDER  the same of an L that is gone",       // same without an L,
+  "\n  sudo ",                                                                  // then the
   "./ltrace setup [FILE|--check] check host, install bpftrace {}\n  ./ltrace",  // flame graph forms and help
   " svg|fold [FILE]           a run's flame graph, or folded stacks\n  ./",     // (no root), the version
   "ltrace help [RECIPE] | -V        usage, how to read a recipe; version\n",    // form
@@ -82,7 +86,9 @@ fn help_all(w: &mut impl std::io::Write) { let _ = write!(w, concat!(           
  let _ = write!(w, concat!("flame graph: sudo ./ltrace cpu 10 | ./ltrace svg",  // generated, never copied; a
   " > cpu.svg\nfirst minute: errors 10, clients 10, then tsa 5\n")); }          // flame graph; first minute
 fn help_rec(nm: &str, w: &mut impl std::io::Write) -> Res {                     // how to read one recipe
- let r = rec(nm).ok_or_else(|| format!("unknown recipe '{nm}'; valid: {}",      // unknown: list the names
+ let sup = &("support", "recipes/support.bt", "", support::BT);                 // support has a header too
+ let r = rec(nm).or((nm == "support").then_some(sup)).ok_or_else(|| format!(    // unknown: list the names
+  "unknown recipe '{nm}'; valid: {}",                                           // with every name
   REC.iter().map(|r| r.0).collect::<Vec<_>>().join(", ")))?;                    // in menu order
  let _ = writeln!(w, "{} ({})", r.0, r.1); for l in r.3.lines().take(3) {       // name, file; its header's
   let _ = writeln!(w, "{}:{}", l[3..7].to_lowercase(), &l[8..]); }              // ASKS, READ, COST lines (the
@@ -118,8 +124,10 @@ fn walk_notes(b: &[u8], out: &mut P) { let mut o = 0usize;                      
   let ds = a4(ne)?; let de = ds.checked_add(r32(h, 4).try_into().ok()?)?;       // 4-aligned desc + desc end;
   Some((r32(h, 8), b.get(ns..ne)?, b.get(ds..de)?, de)) }) {                    // truncated note stops walk
   if ty == 3 && nm == b"stapsdt\0" && let Some(sv) = dc.get(24..)               // NT_STAPSDT + skip 3 u64s,
-   .and_then(|r| CStr::from_bytes_until_nul(r.strip_prefix(b"l\0")?).ok()?      // provider "l\0", then a
-   .to_str().ok()).filter(|s| !s.is_empty()) { out.insert(sv.into()); }         // non-empty NUL-ended UTF-8
+   .and_then(|r| { let mut w = r.split(|&b| b == 0).map(std::str::from_utf8);   // two NUL-ended UTF-8 names,
+   let r = (w.next()?.ok()?, w.next()?.ok()?); w.next().map(|_| r) })           // provider and probe; neither
+   && !sv.0.is_empty() && !sv.1.is_empty() { out.insert(format!("{}:{}",        // is empty: "l:error"
+    sv.0, sv.1)); }                                                             // (the owner says which it wants)
   let Some(nx) = a4(de).filter(|&v| v > o) else { break }; o = nx; } }          // next 4-aligned note offset
 fn secs(f: &File) -> Option<([u8; 64], Vec<u8>)> { let mut eh = [0u8; 64];      // Ehdr + section header table:
  f.read_exact_at(&mut eh, 0).ok()?; let (so, s) = (r64(&eh, 40), r32(&eh, 58)); // e_shoff; e_shentsize, e_shnum
@@ -129,9 +137,22 @@ fn secs(f: &File) -> Option<([u8; 64], Vec<u8>)> { let mut eh = [0u8; 64];      
 fn sec(f: &File, s: &[u8]) -> Vec<u8> { let mut b = vec![0; usize::try_from(    // pread one section's bytes,
  r64(s, 32)).ok().filter(|&n| n <= 16 << 20).unwrap_or(0)];                     // at most 16 MiB; empty on
  if f.read_exact_at(&mut b, r64(s, 24)).is_err() { b.clear(); } b }             // a bad size or read
-fn elf_probes(f: &File) -> P { let mut out = BTreeSet::new();                   // the l:* stapsdt notes of
+fn notes(f: &File) -> P { let mut out = BTreeSet::new();                        // all stapsdt notes of an ELF file:
  for s in secs(f).map(|x| x.1).unwrap_or_default().chunks_exact(64) { if r32(   // each SHT_NOTE (7)
-  s, 4) == 7 { walk_notes(&sec(f, s), &mut out); } } out }                      // section
+  s, 4) == 7 { walk_notes(&sec(f, s), &mut out); } } out }                      // section, as provider:probe
+fn elf_probes(f: &File) -> P { notes(f).iter().filter_map(|n| n.strip_prefix(   // L's own probes, provider l,
+  "l:").map(Into::into)).collect() }                                            // by name
+fn specs(y: &str, ns: &P, all: bool) -> Vec<String> { ns.iter().filter(|n| n    // file y's probes as a script names
+  .strip_prefix("l:").map_or(!n.starts_with("lib") && !n.starts_with("rtld"),   // them: L's public ones, or all; a
+  |n| all || is_pub(n))).map(|n| format!("usdt:{y}:{n}")).collect() }           // plugin's; not libc's or ld.so's
+fn plugs(x: &str, p: u32, all: bool) -> Vec<String> { let d = format!(          // the same for each other file that L
+  "/proc/{p}"); let mut seen = vec![fs::metadata(x).map_or(0, |m| m.ino())];    // p maps (a plugin), once a file, by
+  rd(&format!("{d}/maps")).unwrap_or_default().lines().filter_map(|l| {         // inode; x, the image, is listed
+  let w: Vec<_> = l.split_whitespace().collect(); let i = w.get(4)?.parse()     // already
+  .ok()?; let y = w.get(5)?; if seen.contains(&i) { return None; } seen         // opened as mapped, by map_files:
+  .push(i); let f = File::open(format!("{d}/map_files/{}", w[0])).ok()?;        // a replaced file too
+  Some(specs(&format!("{d}/root{y}"), &notes(&f), all)) }).flatten()            // its path as L sees it
+  .collect() }                                                                  // in the order of the maps
 fn span(x: &str, p: u32) -> Option<(u64, u64)> { let (i, k) = (fs::metadata(x)  // [lo, hi): image x's maps in L p,
  .ok()?.ino(), fs::read_link(x).map(|k| k.display().to_string())); rd(&format!( // by inode and the path maps names
  "/proc/{p}/maps"))?.lines().filter_map(|l| { let w: Vec<_> = l                 // (x under /proc/PID/root; or x is
@@ -151,9 +172,10 @@ fn img(p: u32) -> Res<(String, P)> { let d = format!("/proc/{p}"); let x =      
  rd(&format!("{d}/maps")).unwrap_or_default().lines().find_map(|l| { let mut w  // else the first libl.so* or
   = l.split_whitespace(); let (r, f) = (w.next()?, w.nth(4)?); f.rsplit(['/',   // libembedl.so* it maps WITH L's
   ':']).next().filter(|b| b.starts_with("libl.so") || b.starts_with(            // probes (a client, an embedding
-  "libembedl.so"))?; [format!("{d}/map_files/{r}"), format!("{d}/root{f}")]     // host; lex's libl has none), by
-  .into_iter().find_map(|y| { let q = elf_probes(&File::open(&y).ok()?);        // the mapped inode (map_files: a
-  (!q.is_empty()).then_some((y, q)) }) }).ok_or(format!("{p}: not an L")) }     // deleted or replaced file's too)
+  "libembedl.so"))?; let m = format!("{d}/map_files/{r}"); let (y, f) = File    // host; lex's libl has none): the
+  ::open(&m).map(|h| (m, h)).or_else(|_| { let q = format!("{d}/root{f}");      // mapped inode by map_files (a deleted
+  File::open(&q).map(|h| (q, h)) }).ok()?; let q = elf_probes(&f); (!q          // or replaced file's too); its path only
+  .is_empty()).then_some((y, q)) }).ok_or(format!("{p}: not an L")) }           // where that cannot be opened
 fn pick_l(pd: Option<u32>) -> Res<(u32, String, P)> { let me = std::process     // explicit PID or auto-find: that
  ::id(); let ht: Vec<u32> = match pd { Some(p) => vec![p], None => er(fs::      // one; else skip self and keep
   read_dir("/proc"), "cannot read /proc")?.flatten().filter_map(|e| e           // the numeric /proc entries that
@@ -265,27 +287,38 @@ fn parse_args(a: &[&str]) -> Res<Cmd> { let pos = |s: &str, w| s.parse().ok()   
   Some(tk) if !tk.is_empty() && tk.bytes().all(|b| b.is_ascii_digit()) =>       // all-digits token is PID
    (Some(pos(tk, "PID")?), &a[1..]), _ => (None, a) }; match rt { ["list", r @  // consume PID or auto-find; public
  ..] => match r { [] | ["all"] => Ok(Cmd::List(pd, !r.is_empty())), [.., x] =>  // or all probes; a bad modifier or
- bad(x) }, [_, _, x, ..] => bad(x), [nm] => Ok(Cmd::Run(pd, (*nm).into(),       // extra arg; an untimed recipe or
+ bad(x) }, ["support", r @ ..] => { let c = r.last() != Some(&"nocpu");         // support: nocpu leaves the sampler
+   match &r[..r.len() - usize::from(!c)] { [] => Ok(Cmd::Sup(pd, None, c)),     // out; SEC, or a folder of an L
+    [d] if pd.is_none() && c && d.parse::<u32>().is_err() => Ok(Cmd::Dir((*d)   // that does not run
+     .into())), [n] => Ok(Cmd::Sup(pd, Some(pos(n, "seconds")?), c)),           // (so a folder takes no PID)
+    [_, x, ..] => bad(x) } }                                                    // one number, one folder
+  [_, _, x, ..] => bad(x), [nm] => Ok(Cmd::Run(pd, (*nm).into(),                // extra arg; an untimed recipe or
  None)), [nm, sc] => Ok(Cmd::Run(pd, (*nm).into(), Some(pos(sc, "seconds")?))), // FILE.bt; a time-boxed run
   [] => Err("missing recipe or command after PID".into()) } }                   // bare PID is incomplete
+fn old(ps: &P) -> Res { let o = ps.contains("eval__start")                      // the old probe format: evals, but no
+ && !ps.contains("bang__start"); if o { Err(NEED.into()) } else { Ok(()) } }    // l:bang__start (a client has neither)
 fn smp(pg: &str) -> bool { pg.lines().any(|l| ["profile:", "software:"]         // a sampler: bpftrace's -p
  .iter().any(|p| l.starts_with(p))) }                                           // would sample main alone
 fn run(av: &[&str]) -> Res<ExitCode> { let mut so = std::io::stdout();          // parse before root check
  match parse_args(av)? { Cmd::Help(None) => help_all(&mut so),                  // usage needs no root
   Cmd::Help(Some(r)) => help_rec(&r, &mut so)?, Cmd::Ver => println!(           // nor recipe help, version
   "ltrace {} (bpftrace {})", env!("CARGO_PKG_VERSION"), pin("version")),        // version + pin on one line
+  Cmd::Dir(d) => support::folder(&d)?,                                          // a folder: no L, no tracer, no root
   Cmd::Flame(sv, f) => flame::run(sv, f.as_deref())?, Cmd::Setup(co, f) =>      // fold/svg read text only;
    return setup(co, f.as_deref()), _ if !is_root() => return Err(format!(       // checks run unprivileged;
    "needs root: sudo ./ltrace {}", av.join(" "))), Cmd::List(pd, all) => {      // root guard: list and run
-   let (_, x, ps) = pick_l(pd)?; for n in ps.iter().filter(|n| all              // list needs no bpftrace:
-    || is_pub(n)) { println!("usdt:{x}:l:{n}"); } }                             // public or all, sorted specs, on L's image
-  Cmd::Run(pd, nm, sec) => { let r = rec(&nm); let bd = match r { Some(r) =>    // recipe name: its embedded
-   r.3.into(), None => er(fs::read_to_string(&nm), &format!(concat!("unknown",  // text; else FILE.bt on disk,
-   " recipe or file '{}' (./ltrace help lists them)"), nm))? }; let ((bt, _),   // or say how to list them; gate
- (p, x, ps)) = (find_bt()?, pick_l(pd)?); let pg = inc(&bd, &ps);               // tracer, locate L, paste blocks;
- if let Some(n) = lack(&format!("{}{pg}", if ps.contains("eval__start") {       // refuse the old probe format (an
-  ":l:bang__start " } else { "" }), &ps) { return Err(if n == "bang__start"     // engine without l:bang__start:
- { NEED.into() } else { format!("{nm} needs an L build with the {n} probe") }); // NEED; a client has its own), then
+   let (p, x, ps) = pick_l(pd)?; let ns = ps.iter().map(|n| format!("l:{n}"))   // list needs no bpftrace: the image,
+   .collect(); for n in specs(&x, &ns, all).iter().chain(&plugs(&x, p, all)) {  // then the plugins, sorted in each
+   println!("{n}"); } }                                                         // file
+  Cmd::Sup(pd, sec, cpu) => { let (p, x, ps) = pick_l(pd)?;                     // support, a runner of its own:
+   support::run(p, &x, &ps, sec.unwrap_or(30).clamp(1, 300), cpu)?; }           // 30 s, at most 300
+  Cmd::Run(pd, nm, sec) => { let bd = match rec(&nm) { Some(r) => r.3.into(),   // recipe name: its embedded text; else
+   None => er(fs::read_to_string(&nm), &format!(concat!("unknown recipe or ",   // FILE.bt on disk, or say how to list
+   "file '{}' (./ltrace help lists them)"), nm))? };                            // them;
+   let ((bt, _), (p, x, ps)) = (find_bt()?, pick_l(pd)?); old(&ps)?;            // gate the tracer, locate L, its format;
+   let (r, pg) = (rec(&nm), inc(&bd, &ps));                                     // quiet if tested; paste blocks; then
+ if let Some(n) = lack(&pg, &ps) { return Err(format!(                          // a probe the program names that L
+  "{nm} needs an L build with the {n} probe"));                                 // lacks is refused by name
  } let fa = pg.contains("L_FRAMES").then(|| fr(&x, p)).flatten().unwrap_or(0);  // a probe the program names that L
  let (lo, hi) = span(&x, p).or((!pg.contains("L_LO")).then_some((0, 0)))        // lacks (a recipe on L_LO needs
   .ok_or(format!("{x}: no range in its maps"))?; let pg = pg.replace("L_BIN",   // a span: 0 would read clean); names: image, pid,
@@ -299,4 +332,5 @@ fn run(av: &[&str]) -> Res<ExitCode> { let mut so = std::io::stdout();          
 fn main() -> ExitCode { let av: Vec<_> = std::env::args().skip(1).collect();    // entry point, one error site:
  run(&av.iter().map(String::as_str).collect::<Vec<_>>()).unwrap_or_else(|e|     // borrowed slice for run;
   { eprintln!("ltrace: {e}"); ExitCode::FAILURE }) }                            // "ltrace: err", rc 1
-#[cfg(test)] #[path = "../tests/unit.rs"] mod tests; mod flame;                 // pure unit tests (no root); flame graphs
+#[cfg(test)] #[path = "../tests/unit.rs"] mod tests; mod flame; mod mask;       // unit tests (no root); flame graphs;
+mod card; mod support;                                                          // support: passwords out, /proc, the file

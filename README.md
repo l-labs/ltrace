@@ -31,13 +31,13 @@ your own scripts on the `sdk__*` and `heap__grow` probes work against a `libl` c
 without its eval column: a client runs no q), and so do `cpu` and `ipc`. The recipes that read the
 engine's probes (`eval__*`, `lock__*`), which `libl` does not carry, are refused before attaching,
 naming the probe. A host linking `libembedl` carries the engine's probes, so the recipes run there
-too. `faults` runs in neither ([Troubleshooting](#troubleshooting)).
+too.
 
 ## Install
 
 ```sh
-curl -fsSLo ltrace https://github.com/l-labs/ltrace/releases/download/v0.4.1/ltrace-x86_64
-echo "24ed7039f3ab34972f3c094176f7db64f20b1dc27a3224e3632876aaf0a738c0  ltrace" | sha256sum -c
+curl -fsSLo ltrace https://github.com/l-labs/ltrace/releases/download/v0.4.2/ltrace-x86_64
+echo "5fa2f8cef478a7d43e8209aa7700531bfeccdfa9891a8bc1e80e3d843706b871  ltrace" | sha256sum -c
 chmod +x ltrace
 sudo ./ltrace setup           # check the host; install bpftrace 0.27.1 if none works
 sudo ./ltrace evals 10        # queries over 50 ms for 10 s, then latency by kind, counts by handle
@@ -1875,6 +1875,8 @@ usdt:/proc/391550/exe:l:task__start
   `lock` contended waits on L's locks, `mark` the marks q places (`.dbg.probe`, `.dbg.tick`,
   `.dbg.tock`), `read` file and column reads, `task` the `-s N` pool's chunks.
 - **`list all`** also prints L's internal `l:*` probes, which are not a stable interface.
+- **A plugin's probes** follow, one block a file (since 0.4.2): the plugin's path under
+  `/proc/PID/root`, its own provider, the name. Those of the C library are left out.
 
 Recipes and your own scripts need `bang__start`: without it every recipe refuses with `this
 ltrace needs an L build with the new probe format`. A count below 19 alone does not mean the build
@@ -1959,6 +1961,101 @@ the `bpftrace` and `tools` rows first; if both pass, look at kernel restrictions
 
 **Cost:** attaches nothing to L: `--check` reads host files and processes and, as root, runs the
 3 s self-test; plain `setup` downloads only when the `bpftrace` row fails.
+
+### `support`
+
+**The file it writes holds numbers about your L and your machine, and the names of your functions. It
+holds no query, no string or symbol, and no name of a file, host or user. Function names are shown
+whole, so a function named after a person, host or customer shows that name. Read it before you send it.**
+ltrace sends nothing.
+
+Somebody helps you with an L that is slow, hangs, runs out of memory, fails a query or crashed, and
+cannot log in. `support` watches L for a while and writes one text file with everything that a helper
+asks for. In one line: **run `sudo ./ltrace PID support 30` while the trouble lasts, read the file it
+names, and attach that file to your ticket or mail to whoever supports your L.**
+
+```sh
+sudo ./ltrace PID support 30         # 1 to 300 seconds; 30 without a number
+sudo ./ltrace PID support 30 nocpu   # without the CPU samples
+sudo ./ltrace support /data/hdb      # a folder: L does not start, or is gone
+```
+
+From an L under test, whose clients sent a password in every query, link and login:
+
+```text
+== evals
+   US IN ALL     COUNT  LONGEST US  KIND    TEXT: ***LENGTH#NUMBER, 127 most
+     1468620      1191        1292  sync    ***18#82
+       13733      1190          32  sync    ***8#84, begins with ***3#85
+...
+== errors
+16:10:06  'type: ***8#5
+    stack: bad2
+    query: ***14#70
+```
+
+**`***18#82`** is a text of 18 characters, the 82nd different one that this file met. The same text has
+the same number wherever it stands, so one sees that the slow query is also the one that fails. The
+number is counted: nobody can compute the text from it. You can: the parts `evals`, `errors` and
+`slow calls` of your own L tell you which query took that long, so if your helper needs to see the
+query, **send its text yourself, beside the file**.
+
+What the file holds:
+
+- **The process**: command line, limits, control groups with their kills, the variables that change
+  what L does (its own, the loader's, the allocator's and Python's, each value as a length and a number;
+  no other variable is written), its build id and the SHA-256 of
+  its image, memory, faults and bytes read, before and after.
+- **What stands out**, first of all: how L ended and its last line, a hang and what it waits for, the
+  most frequent error, where a log breaks or holds a message unlike the others, what took the most time and
+  memory. These are rules of thumb; each line names the part that holds the proof.
+- **Each thread, at the start and at the end**: its state, the call it waits in and on which file or
+  link, the kernel's stack and L's q stack, each function by its number and length (47 bytes
+  at most). In a hang both look the same.
+- **Queries**: each by its number and length, with count, sum and longest; each call of 5 ms or more
+  with its time of day, its CPU time (the rest it waited); which handle asked.
+- **Errors** in L's own words, with q stack, the number of the query that ran, and how often; **memory** by the q stack that
+  asked for it; **decodes** with codec, reason, stack and query; **CPU** samples by q stack and kernel
+  stack; the pool, locks, links with their transport, whether a user was given, and why they closed.
+- **Files**: file system, room, size, and **who else has the file open**; reads that failed; a log is
+  read through, for about a minute each at most, and the file says where it breaks. Of a column: its type and length, not its values.
+- **What L left behind**: its crash files, the last 200 lines of its output if that is a file, each
+  by its number and length, and when the kernel wrote of memory, crashes and disks.
+- **`support FOLDER`** uses no tracer and needs no root if you can read the folder: the sizes, dates
+  and types of the files in it, its logs and crash files, the machine and the kernel's lines.
+- **One rule for every text**: what comes from outside ltrace goes in as its length and number. That
+  is each query, string, symbol, setting, argument, path, mount, host, user and program name, each line
+  of output or of the kernel, and the text of an error that isn't one of L's own words. In words you see
+  only: function names, L's error words, the names of probes, codecs and locks, versions, the kernel's
+  own function names, and what the system's tools say of CPU, memory and disks. Before the file is
+  written, each line passes a second check that lets out only words on ltrace's own list.
+  Function names show whole, the keys of a dictionary in a namespace included (`.sessions.KEY`).
+- **ltrace is root, so it opens regular files only**: no link and no pipe. A link is noted, not followed.
+- **Cuts are named.** L itself cuts a query at 127 bytes, a function at 63 and a stack at 255 in its
+  probes; a table shows 60 rows, `errors` the first 200 and then the count of all,
+  `slow calls` 200 texts of the first 5000 calls, a map holds 4096 different texts, a part ends at 512 KB. The contents
+  at the top say of each part whether it is complete, cut, or why it could not be read.
+- **Each part stands alone.** Without a tracer, or with an L of the old probe format, the parts that
+  need no probe are still written.
+- **The tracer needs some seconds to attach**; the time you give counts from then. An L that ends before
+  that is still reported, with what `/proc` held at the start.
+- **The probes come off** when the time is up, at Ctrl-C, when the terminal closes, when L ends, or
+  when L passes 20000 events in a second. After the last two the CPU sampler runs on until the time
+  is up (Ctrl-C ends it at once; with `nocpu` there is none). Then the file is written.
+- The file is new and readable by you alone (mode 0600, yours under `sudo`): ltrace takes its name at
+  the start, fills it at the end and replaces no file and no link. C addresses in it stay numbers: a
+  shipped L has no symbols, and its maker names them from the build id.
+
+**Cost:** the probes of `support` cost L 8 to 10 us a query. Measured with one client that sends small
+queries one after the other, L, client and tracer on cores of their own: `1+1` took 19 to 21 us without
+`support` and 27 to 31 us with it. A server with 1000 such queries a second gives about 1% of one core
+for it; one that does nothing else answers a third fewer while you trace. For queries of 0.5 ms and
+more no difference stood out from the noise. The CPU samples added nothing that could be measured, so
+`nocpu` is for a machine where a sampler on every CPU is not wanted.
+
+**Memory:** reading a log takes as much memory as the log is large, up to 2 GB. If the machine is almost
+out of memory, that can make it worse: copy the log to another of your machines and run
+`./ltrace support FOLDER` there.
 
 ### `svg` and `fold`
 
@@ -2220,6 +2317,7 @@ small script):
 | only when contended | `locks` | a wait for a lock another thread holds | nothing fires while no lock is contended; cost grows with contention |
 | low | `files`, `conns` | each `\l` load and file or column read; each link opened or closed | cost follows the rate of loads and reads, or of links |
 | low to moderate | `evals`, `clients`, `heap`, `errors` | one or two events per message, console line, HTTP request or timer tick; their own probes carry the q stack, so no `function__*` | fine on typical servers; a large `\l` fires per script line |
+| low to moderate | `support` | one event per evaluation, error, heap growth, decode window, pool chunk, file read, lock wait and link; a second tracer samples the CPU 99 times a second; no `function__*` | stops by itself above 20000 events a second |
 | low to moderate | `cpu`, `faults` | a timer sample (99 a second per CPU) or 1 page fault in 100; each L sample reads its q frames | fine for a few minutes |
 | moderate | `tsa`, `ipc` | every context switch and system call on the host (tracepoints are global; `-p` filters inside the program), or every socket call | fine for minutes on typical servers |
 | high | `calls`, `pool`, `top`, `bangs`, `decodes`, `off` | `function__*` per lambda call, `task__done` per parallel chunk, `decode__done` per window of a compressed column, a kernel stack per block | time-box: `sudo ./ltrace calls 10` |
@@ -2246,7 +2344,7 @@ On a large code base `calls` can reach bpftrace's map limit: raise it, e.g.
 
 ## Limits
 
-What ltrace 0.4.1 does not do, and the way round each:
+What ltrace 0.4.2 does not do, and the way round each:
 
 - **Map keys.** bpftrace holds 4096 keys a map by default; `conns`, `clients` and `ipc` set 65536.
   `ipc` keeps 2 keys a link in its per-link byte map (tx and rx), so about 32000 links a run;
@@ -2260,6 +2358,10 @@ What ltrace 0.4.1 does not do, and the way round each:
   matches nothing). In your own FILE.bt a quoted name (`l:"eval__start"`) reads as absent and is
   refused: write it unquoted. A name with a `-` tail or a spec without the `l` provider is not
   checked; bpftrace itself refuses those.
+- **`max_strlen` in your copy of a recipe.** Some recipes do not compile at some larger lengths
+  (`tsa`, `off` and `clients` at 200, for example): the compiler in bpftrace 0.27.1 then calls a
+  function that BPF does not have, and bpftrace says `The produced ELF is not a valid BPF object`.
+  Try another length; the lengths the recipes ship with all run.
 - **Block markers.** Wherever `L_SCHED`, `L_WALK` or `L_CONN?` ends a line of your own FILE.bt,
   ltrace pastes its block there, inside a comment too: do not use those words.
 - **Handles.** A link is keyed by its handle and its number on that handle; any fd number works.
@@ -2277,9 +2379,6 @@ What ltrace 0.4.1 does not do, and the way round each:
 - **q frames read `[no frame root]`**: this L exports no `l_frames`; `cpu` and `off` still
   count, by thread and kernel stack. `[bad frame]` marks a sample whose frames changed while they
   were read.
-- **`faults` ends with `The produced ELF is not a valid BPF object`**: the process has only loaded
-  `libl` or `libembedl`, which export no `l_frames`. With bpftrace 0.27.1 `faults` does not run
-  there; `heap` and `cpu` do.
 - **`WARN sched`**: the kernel has no BTF, no scheduler statistics (`CONFIG_SCHED_INFO`) or no
   `finish_task_switch` to probe; `tsa` and `off` cannot run, every other recipe can.
 - **A script's `cpu` sees only the main thread**: it gave `-p` to a `profile:` probe. Drop it and

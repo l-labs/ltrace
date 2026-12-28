@@ -6,7 +6,11 @@
 // 6 frames kept, each read checked. Out: $q0 innermost .. $q5 (48 bytes of
 // each lambda's text), $q6 "[deeper]" when more were seen, or "[bad frame]".
 // Its own locals start with $f, so they meet none of the recipe's.
-$q0 = ""; $q1 = ""; $q2 = ""; $q3 = ""; $q4 = ""; $q5 = ""; $q6 = ""; $fk = 0;
+// They start from @fz, the empty string that the recipe's BEGIN sets, and not
+// from "": then the compiler knows their bytes and clears them in the key by one
+// fill. A fill of more than 128 stores becomes a call of memset, which BPF has
+// not, and bpftrace says "The produced ELF is not a valid BPF object".
+$q0 = @fz; $q1 = @fz; $q2 = @fz; $q3 = @fz; $q4 = @fz; $q5 = @fz; $q6 = @fz; $fk = 0;
 if (L_FRAMES == 0) { $q0 = "[no frame root]"; }
 else {
   $fy = has_key(@ys, tid) ? @ys[tid] : 1;

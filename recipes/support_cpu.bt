@@ -1,0 +1,27 @@
+// ASKS: Where does L spend its CPU time, thread by thread?
+// READ: Tagged records for ltrace, not for people: ./ltrace support.
+// COST: Low-moderate: 99 Hz per CPU; one q-stack walk per L sample.
+// support_cpu.bt - the sampler beside support.bt, in a tracer of its own: a
+// sampler can't be held to one process by -p (it would see the main thread
+// alone), so it filters on the pid and uses no probe of L. A record: main or
+// pool, six q frames innermost first, a mark, the address in user code (0: in
+// the kernel), the kernel's stack, the samples.
+config = { print_maps_on_exit = false; max_map_keys = 4096; max_strlen = 64; on_stack_limit = 16; }
+BEGIN { @fz = ""; printf("\x1eB\x1f%ld\x1d\n", 1); }
+profile:hz:99
+/pid == L_PID/
+{
+  L_WALK
+  $ip = (int64)reg("ip"); $ro = tid == pid ? 0 : 1;
+  @cpu[$ro, $q0, $q1, $q2, $q3, $q4, $q5, $q6, $ip < 0 ? 0 : $ip, kstack(6)] = count();
+}
+interval:s:1 { printf("\x1eS\x1f%ld\x1d\n", 0); }
+END
+{
+  printf("\x1eN\x1fU\x1f%ld\x1d\n", (int64)len(@cpu));
+  for ($kv : @cpu) {
+    printf("\x1eU\x1f%ld\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%ld\x1f%s\x1f%ld\x1d\n", $kv.0.0, $kv.0.1, $kv.0.2, $kv.0.3, $kv.0.4,
+           $kv.0.5, $kv.0.6, $kv.0.7, $kv.0.8, $kv.0.9, (int64)$kv.1);
+  }
+  printf("\x1eT\x1f%ld\x1d\n", 0);
+}
